@@ -182,7 +182,14 @@ function Get-Usage($u, $displayName) {
 if ($Only) { $slugs = $Only -split ',' }
 else {
   $roster = Get-Page 'https://pokebase.app/pokemon-champions/pokemon'
-  $slugs = @([regex]::Matches($roster, 'href="/pokemon-champions/pokemon/([a-z0-9-]+)"') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+  # The page only renders the first 100 cards as links ("Show all N" loads the rest client-side), but the full roster is embedded in the page data,
+  # so read it from there and use the links only as a fallback. The page also states the real total, which we check against.
+  $rosterJson = $roster.Replace('\"', '"')
+  $fromData = @([regex]::Matches($rosterJson, '"slug":"([a-z0-9-]+)","dex":\d+') | ForEach-Object { $_.Groups[1].Value })
+  $fromLinks = @([regex]::Matches($roster, 'href="/pokemon-champions/pokemon/([a-z0-9-]+)"') | ForEach-Object { $_.Groups[1].Value })
+  $slugs = @($fromData + $fromLinks | Select-Object -Unique)
+  $declared = [regex]::Match($roster, 'Search (\d+) Pok')
+  if ($declared.Success -and $slugs.Count -lt [int]$declared.Groups[1].Value) { throw "roster has $($slugs.Count) slugs but the page says $($declared.Groups[1].Value); refusing to continue" }
   if ($slugs.Count -lt 250) { throw "roster looks wrong ($($slugs.Count) slugs); refusing to continue" }
 }
 "Roster slugs to scrape: $($slugs.Count)"
@@ -197,6 +204,8 @@ for ($pass = 1; $pass -le 3 -and $pending.Count -gt 0; $pass++) {
     $n++
     try { $o = Parse-Entry $slug; $results[$slug] = $o.dex; if ($o.usage) { $usageResults[$slug] = $o.usage }; $consec = 0 }
     catch {
+      # A permanent redirect (301/308) means the slug is just an alias of another page (e.g. greninja-battle-bond -> greninja): nothing to scrape.
+      if ($_.Exception.Message -match '\((301|308)\)') { Write-Host "[$n/$($pending.Count)] skipped alias $slug (page redirects elsewhere)"; $consec = 0; continue }
       $consec++; $failedNow += $slug; $failures += "$slug : $($_.Exception.Message)"
       if ($consec -le 2 -or $pass -eq 3) { Write-Host "[$n/$($pending.Count)] FAIL $slug - $($_.Exception.Message)" }
     }

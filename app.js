@@ -428,6 +428,10 @@ function itemsForGame(vg) {
 const MEGA_STONE_CATEGORIES = new Set(['Mega Evolution', 'mega-stones']);
 // Newer stones are described as "A held item that allows Salamence to Mega Evolve."
 const MEGA_ALLOWS_RE = /allows\s+([A-Z][a-zA-Z0-9'.]*(?:[- ][A-Z][a-zA-Z0-9'.]*)*)\s+to Mega Evolve/;
+// Current wording: "Lets Garchomp Mega Evolve into Mega Garchomp Z during battle."
+const MEGA_LETS_RE = /\bLets\s+(.+?)\s+Mega Evolve\b/;
+const MEGA_BASE_ALIAS = { 'eternal-flower-floette': 'floette-eternal' };
+const MEGA_FORM_FALLBACK = { 'floette-eternal': 'floette', 'meowstic-female': 'meowstic' };
 const MEGA_NAME_RE =/\b(?:An?|A special)\s+([A-Z][a-zA-Z0-9'.]*(?:[- ][A-Z][a-zA-Z0-9'.]*)*)\s+(?:holding|to Mega Evolve)/;
 
 // Given a held item's catalog info, figure out which base Pokémon (species) it Mega Evolves,
@@ -435,9 +439,30 @@ const MEGA_NAME_RE =/\b(?:An?|A special)\s+([A-Z][a-zA-Z0-9'.]*(?:[- ][A-Z][a-zA
 // Gengar to Mega Evolve into Mega Gengar."). Both catalogs phrase it this way.
 function megaStoneBaseSlug(itemInfo) {
   if (!itemInfo || !MEGA_STONE_CATEGORIES.has(itemInfo.category)) return null;
-  const match = itemInfo.effect.match(MEGA_NAME_RE) || itemInfo.effect.match(MEGA_ALLOWS_RE);
+  const effect = itemInfo.effect || '';
+  const lets = effect.match(MEGA_LETS_RE);
+  if (lets) { const s = slugify(lets[1].split(',')[0].trim()); return MEGA_BASE_ALIAS[s] || s; }
+  const match = effect.match(MEGA_NAME_RE) || effect.match(MEGA_ALLOWS_RE);
   if (!match) return null;
   return slugify(match[1]);
+}
+
+// Which Mega form a held stone unlocks for a specific Pokémon (by roster slug), or null if it doesn't fit.
+// Handles stones that cover several forms (Tatsugirinite -> tatsugiri-curly/droopy/stretchy), dual Megas worded in the
+// stone's text ("...into Mega Raichu Y during battle"), and a few species whose Mega is filed under another slug.
+function megaVariantForStone(itemInfo, pokemonName, fullPokemonList) {
+  const base = megaStoneBaseSlug(itemInfo);
+  if (!base || !pokemonName) return null;
+  if (!(pokemonName === base || (pokemonName.startsWith(base + '-') && !/-mega(-|$)/.test(pokemonName)))) return null;
+  const megasOf = key => fullPokemonList.filter(p => p.name === `${key}-mega` || p.name.startsWith(`${key}-mega-`));
+  let cands = megasOf(pokemonName);
+  if (!cands.length && MEGA_FORM_FALLBACK[pokemonName]) cands = megasOf(MEGA_FORM_FALLBACK[pokemonName]);
+  if (!cands.length) return null;
+  if (cands.length === 1) return cands[0];
+  const into = ((itemInfo.effect || '').match(/\binto\s+(Mega\s+[^.]*?)\s+during/) || [])[1] || '';
+  const letter = (into.match(/\s([XYZ])$/) || String(itemInfo.name || '').toUpperCase().match(/\s([XYZ])$/) || [])[1];
+  if (letter) { const hit = cands.find(p => p.name.endsWith('-mega-' + letter.toLowerCase())); if (hit) return hit; }
+  return cands.find(p => p.name === `${pokemonName}-mega`) || cands[0];
 }
 
 // Finds the specific Mega Pokémon entry (in this game's full roster) that a held item
@@ -1697,9 +1722,7 @@ function currentSlotMegaVariant() {
   const mon = currentSlotMon();
   if (!mon || !slotDraft.item) return null;
   const itemInfo = itemsForGame(currentEditingTeam.game).find(it => it.slug === slotDraft.item);
-  const baseSlug = megaStoneBaseSlug(itemInfo);
-  if (!baseSlug || baseSlug !== mon.name) return null;
-  return findMegaVariant(mon.name, itemInfo.name, slotEditorPokemonList);
+  return itemInfo ? megaVariantForStone(itemInfo, mon.name, slotEditorPokemonList) : null;
 }
 
 function slotFieldPickerHtml(fieldKey, label, currentDisplay, placeholder) {

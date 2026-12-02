@@ -132,8 +132,7 @@
   function stoneVariant(baseName, itemSlug) {
     if (!itemSlug) return null;
     const it = itemsForGame(S.game).find(x => x.slug === itemSlug);
-    const base = it ? megaStoneBaseSlug(it) : null;
-    return base && base === baseName ? findMegaVariant(base, it.name, sim.roster) : null;
+    return it ? megaVariantForStone(it, baseName, sim.roster) : null;
   }
   const effMega = (side, i, p) => (p && p.mega) || null;
   const megaVariantsOf = base => sim.roster.filter(p => p.name === `${base}-mega` || p.name.startsWith(`${base}-mega-`));
@@ -142,7 +141,7 @@
   function stoneSlugFor(baseName, variantName) {
     const k = S.game + '|' + variantName;
     if (!stoneSlugCache.has(k)) {
-      const hit = itemsForGame(S.game).find(it => { const b = megaStoneBaseSlug(it); if (b !== baseName) return false; const v = findMegaVariant(b, it.name, sim.roster); return v && v.name === variantName; });
+      const hit = itemsForGame(S.game).find(it => { const v = megaVariantForStone(it, baseName, sim.roster); return !!v && v.name === variantName; });
       stoneSlugCache.set(k, hit ? hit.slug : null);
     }
     return stoneSlugCache.get(k);
@@ -696,7 +695,7 @@
         <button type="button" class="sm-linkbtn" data-act="mega-toggle" data-key="${esc(key)}">${closed ? 'Show numbers' : 'Hide numbers'}</button></span></div>
         ${closed ? '' : `<div class="sm-moves"><div class="sm-dim">Your moves as ${esc(monDisplayName(v))}</div>${moveRowsFor(mM, false) || '<div class="sm-dim">No moves on this set.</div>'}</div>`}</div>`;
     }).join('');
-    const stone = (() => { const it = slot.item ? itemsForGame(S.game).find(x => x.slug === slot.item) : null; const base = it ? megaStoneBaseSlug(it) : null; return base && base === slot.pokemonName ? findMegaVariant(base, it.name, sim.roster) : null; })();
+    const stone = (() => { const it = slot.item ? itemsForGame(S.game).find(x => x.slug === slot.item) : null; return it ? megaVariantForStone(it, slot.pokemonName, sim.roster) : null; })();
     return `<div class="sm-mon side-a${ms.fainted ? ' fainted' : ''}">
       <div class="sm-mon-head" data-act="actor" data-side="mine" data-i="${i}" title="Click to log this Pokémon's move">${sprite(mon, 'sm-sprite-l')}
         <div><b>${esc(slot.nickname || monDisplayName(mon))}</b><div class="sm-types">${mon.types.map(tbadge).join('')}</div>
