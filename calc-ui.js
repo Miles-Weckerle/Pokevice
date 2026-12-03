@@ -235,7 +235,7 @@
     const ex = (cs.extras && cs.extras.get(mv.name)) || {};
     return {
       name: mv.name, label: formatName(mv.name), type: mv.type, category: mv.category, bp: mv.bp, hits: mv.hits, crit: mv.crit,
-      flags: new Set(ex.flags || []), hasSecondary: ex.chance != null, target: ex.target || null,
+      flags: new Set(ex.flags || []), hasSecondary: (window.SimMoves && window.SNAPSHOT_CORE) ? SimMoves.hasSecondary(mv.name) : ex.chance != null, target: ex.target || null,
     };
   }
 

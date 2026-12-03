@@ -1,0 +1,449 @@
+/* Move effects and their interactions with types, abilities, items, weather, terrain and side conditions, for the battle simulator.
+   Pure rules, no DOM and no battle state: sim-ui.js hands in plain "facts" about each Pokémon and gets back what a move can do.
+
+   Facts about a Pokémon (what sim-ui passes in):
+     { types:[], ability:'x'|null  (only when SURE: my own, or a locked/only ability),  item:'x'|null (only when known),
+       status:'', vol:[], grounded:bool }
+   Anything unsure is simply not used to block an effect, so the user can always record what they actually saw. */
+(function () {
+  'use strict';
+
+  const STATUS_LABEL = { par: 'Paralyzed', slp: 'Asleep', frz: 'Frozen', brn: 'Burned', psn: 'Poisoned', tox: 'Badly poisoned' };
+  const VOL_LABEL = { conf: 'Confused', seed: 'Leech Seed', trap: 'Trapped', taunt: 'Taunted', encore: 'Encored', disable: 'Disabled', torment: 'Tormented', 'heal-block': 'Heal Block', embargo: 'Embargo', yawn: 'Drowsy', nightmare: 'Nightmare', flashfire: 'Flash Fire boost' };
+  const MAJOR = new Set(['par', 'slp', 'frz', 'brn', 'psn', 'tox']);
+  const AIL_CODE = { paralysis: 'par', sleep: 'slp', freeze: 'frz', burn: 'brn', poison: 'psn', confusion: 'conf', 'leech-seed': 'seed', trap: 'trap',
+    disable: 'disable', torment: 'torment', 'heal-block': 'heal-block', embargo: 'embargo', yawn: 'yawn', nightmare: 'nightmare' };
+  // turns a volatile condition lasts (counted down at the end of each turn); Torment, Nightmare, Leech Seed and the like last until the Pokémon switches out
+  const VOL_TURNS = { taunt: 3, encore: 3, disable: 4, 'heal-block': 5, embargo: 5, yawn: 2 };
+  const TOXIC_MOVES = new Set(['toxic', 'poison-fang', 'malignant-chain']);
+  const STAT_SHORT = { attack: 'Atk', defense: 'Def', 'special-attack': 'SpA', 'special-defense': 'SpD', speed: 'Spe' };
+  const TRACKED = new Set(Object.keys(STAT_SHORT));
+  const SELF_TARGETS = new Set(['user', 'users-field', 'user-and-allies', 'all-allies', 'user-or-ally']);
+  const IGNORES_ABILITY = new Set(['mold-breaker', 'teravolt', 'turboblaze']);
+
+  // ---------- hand-written data for moves PokeAPI's move_meta table doesn't cover (Gen 8-9, Legends Z-A) and corrections ----------
+  // ails: possible ailments (one happens), ailChance: % (default 100), flinch: %, stats: [[stat, change]], statChance: %, statWho: 'self' | 'target',
+  // drain: % of damage dealt (negative = recoil), selfHp: {frac, round} of max HP lost by the user, faints: user faints, crash: user takes damage if it misses,
+  // cures: {target: [status..]} | {self: [..]} | {party: true}, onKo: stat change only if the target was KO'd, conditional: effect only under some condition.
+  const PATCH = {
+    'dire-claw': { ails: ['psn', 'par', 'slp'], ailChance: 50 },
+    'tri-attack': { ails: ['brn', 'frz', 'par'], ailChance: 20 },
+    'secret-power': { ails: ['par'], ailChance: 30, terrain: { electric: { ails: ['par'] }, grassy: { ails: ['slp'] }, misty: { ails: [], stats: [['special-attack', -1]], statWho: 'target', statChance: 30 }, psychic: { ails: [], stats: [['speed', -1]], statWho: 'target', statChance: 30 } } },
+    'psyshield-bash': { stats: [['defense', 1]], statWho: 'self' },
+    'springtide-storm': { stats: [['attack', -1]], statChance: 30, statWho: 'target' },
+    'mystical-power': { stats: [['special-attack', 1]], statWho: 'self' },
+    'wave-crash': { drain: -33 }, 'chloroblast': { selfHp: { frac: 0.5, round: 'ceil' } },
+    'mountain-gale': { flinch: 30 },
+    'victory-dance': { stats: [['attack', 1], ['defense', 1], ['speed', 1]], statWho: 'self' },
+    'headlong-rush': { stats: [['defense', -1], ['special-defense', -1]], statWho: 'self' },
+    'barb-barrage': { ails: ['psn'], ailChance: 50 },
+    'esper-wing': { stats: [['speed', 1]], statWho: 'self' },
+    'bitter-malice': { stats: [['attack', -1]], statWho: 'target' },
+    'shelter': { stats: [['defense', 2]], statWho: 'self' },
+    'triple-arrows': { stats: [['defense', -1]], statChance: 50, statWho: 'target', flinch: 30 },
+    'infernal-parade': { ails: ['brn'], ailChance: 30 },
+    'bleakwind-storm': { stats: [['speed', -1]], statChance: 30, statWho: 'target' },
+    'wildbolt-storm': { ails: ['par'], ailChance: 20 },
+    'sandsear-storm': { ails: ['brn'], ailChance: 20 },
+    'take-heart': { stats: [['special-attack', 1], ['special-defense', 1]], statWho: 'self', cures: { self: ['par', 'brn', 'psn', 'tox', 'slp', 'frz'] } },
+    'axe-kick': { ails: ['conf'], ailChance: 30, crash: true },
+    'lumina-crash': { stats: [['special-defense', -2]], statWho: 'target' },
+    'spicy-extract': { stats: [['attack', 2], ['defense', -2]], statWho: 'target' },
+    'spin-out': { stats: [['speed', -2]], statWho: 'self' },
+    'fillet-away': { stats: [['attack', 2], ['special-attack', 2], ['speed', 2]], statWho: 'self', selfHp: { frac: 0.5, round: 'floor' } },
+    'torch-song': { stats: [['special-attack', 1]], statWho: 'self' },
+    'aqua-step': { stats: [['speed', 1]], statWho: 'self' },
+    'make-it-rain': { stats: [['special-attack', -1]], statWho: 'self' },
+    'mortal-spin': { ails: ['psn'] },
+    'pounce': { stats: [['speed', -1]], statWho: 'target' },
+    'trailblaze': { stats: [['speed', 1]], statWho: 'self' },
+    'chilling-water': { stats: [['attack', -1]], statWho: 'target' },
+    'armor-cannon': { stats: [['defense', -1], ['special-defense', -1]], statWho: 'self' },
+    'bitter-blade': { drain: 50 },
+    'blazing-torque': { ails: ['brn'], ailChance: 30 }, 'wicked-torque': { ails: ['slp'], ailChance: 10 }, 'noxious-torque': { ails: ['psn'], ailChance: 30 },
+    'combat-torque': { ails: ['par'], ailChance: 30 }, 'magical-torque': { ails: ['conf'], ailChance: 30 },
+    'matcha-gotcha': { ails: ['brn'], ailChance: 20, drain: 50 },
+    'electro-shot': { stats: [['special-attack', 1]], statWho: 'self' },
+    'tidy-up': { stats: [['attack', 1], ['speed', 1]], statWho: 'self' },
+    'malignant-chain': { ails: ['tox'], ailChance: 50 },
+    'upper-hand': { flinch: 100 },
+    'alluring-voice': { ails: ['conf'], conditional: 'only if the target’s stats were raised this turn' },
+    'burning-jealousy': { ails: ['brn'], conditional: 'only if the target’s stats were raised this turn' },
+    'fell-stinger': { stats: [['attack', 3]], statWho: 'self', onKo: true },
+    'scale-shot': { stats: [['speed', 1], ['defense', -1]], statWho: 'self' },
+    'supercell-slam': { crash: true }, 'jump-kick': { crash: true }, 'high-jump-kick': { crash: true },
+    // costs the user HP
+    'belly-drum': { stats: [['attack', 6]], statWho: 'self', setStat: true, selfHp: { frac: 0.5, round: 'floor' } },
+    'mind-blown': { selfHp: { frac: 0.5, round: 'ceil' } }, 'steel-beam': { selfHp: { frac: 0.5, round: 'ceil' } },
+    'substitute': { selfHp: { frac: 0.25, round: 'floor' } }, 'shed-tail': { selfHp: { frac: 0.5, round: 'floor' } },
+    // the user faints
+    'explosion': { faints: true }, 'self-destruct': { faints: true }, 'misty-explosion': { faints: true }, 'memento': { faints: true }, 'final-gambit': { faints: true },
+    'healing-wish': { faints: true }, 'lunar-dance': { faints: true },
+    // cures
+    'wake-up-slap': { cures: { target: ['slp'] } }, 'smelling-salts': { cures: { target: ['par'] } }, 'sparkling-aria': { cures: { target: ['brn'] } },
+    'heal-bell': { cures: { party: true } }, 'aromatherapy': { cures: { party: true } }, 'jungle-healing': { cures: { party: true } }, 'lunar-blessing': { cures: { party: true } },
+    'refresh': { cures: { self: ['par', 'brn', 'psn', 'tox'] } }, 'purify': { cures: { target: ['par', 'brn', 'psn', 'tox', 'slp', 'frz'] } },
+    'rest': { restSelf: true },
+    // PokeAPI has no ailment for these
+    'taunt': { ails: ['taunt'] }, 'encore': { ails: ['encore'] },
+  };
+  // Pokémon Champions changes some secondary-effect chances (Moonblast 30 → 10 %, Iron Head 30 → 20 %, Dire Claw 50 → 30 %). Sources: Playnews / Game8 guides,
+  // not official patch notes. Salt Cure (1/16 a turn) and Sticky Web (−2 Speed) are changed too but those aren't simulated yet.
+  const PATCH_CHAMPIONS = { 'moonblast': { statChance: 10 }, 'iron-head': { flinch: 20 }, 'dire-claw': { ailChance: 30 } };
+  let ruleset = 'mainline';
+  function setRuleset(r) { if (r !== ruleset) { ruleset = r; cache.clear(); } }
+  // Fire-type damage thaws a frozen target; these non-Fire moves do too.
+  const THAWS_TARGET = new Set(['scald', 'steam-eruption', 'scorching-sands', 'matcha-gotcha']);
+  // These moves thaw a frozen user so it can use them.
+  const THAWS_USER = new Set(['flame-wheel', 'sacred-fire', 'flare-blitz', 'fusion-flare', 'scald', 'steam-eruption', 'burn-up', 'scorching-sands', 'pyro-ball', 'matcha-gotcha', 'sizzly-slide', 'burning-bulwark']);
+
+  // ---------- normalised move data ----------
+  const cache = new Map();
+  function core() { return window.SNAPSHOT_CORE || {}; }
+  function get(slug) {
+    if (cache.has(slug)) return cache.get(slug);
+    const C = core(), row = C.moveFx && C.moveFx[slug], mv = C.moves && C.moves[slug];
+    const f = { ails: [], ailChance: 100, flinch: 0, statChance: 100, stats: [], statWho: null, category: '', conditional: null, drain: mv ? (mv[11] || 0) : 0, damaging: !!mv && mv[2] !== 'status', target: mv ? mv[8] : null };
+    if (row) {
+      const [ail, aCh, flinch, sCh, sc, , , , , cat] = row;
+      f.category = cat || '';
+      const code = AIL_CODE[ail];
+      if (code) f.ails = [code === 'psn' && TOXIC_MOVES.has(slug) ? 'tox' : code]; else if (ail) f.otherSecondary = true;   // e.g. Throat Chop's silence
+      f.ailChance = aCh || 100; f.flinch = flinch || 0; f.statChance = sCh || 100;
+      f.stats = (sc || []).filter(x => TRACKED.has(x[0])).map(x => [x[0], x[1]]);
+      if (f.stats.length) {
+        if (cat === 'damage-raise') f.statWho = 'self';
+        else if (cat === 'damage-lower' || cat === 'swagger' || cat === 'ailment') f.statWho = 'target';
+        else f.statWho = SELF_TARGETS.has(f.target) ? 'self' : 'target';
+      }
+    }
+    const p = PATCH[slug];
+    if (p) Object.assign(f, p);
+    if (ruleset === 'champions' && PATCH_CHAMPIONS[slug]) Object.assign(f, PATCH_CHAMPIONS[slug]);
+    if (!f.statWho && f.stats.length) f.statWho = 'target';
+    // whether the extra effect counts as a "secondary effect" (Sheer Force removes it, Shield Dust / Covert Cloak block it)
+    const selfDrops = f.statWho === 'self' && f.stats.length && f.stats.every(s => s[1] < 0) && f.statChance >= 100;
+    f.targetSecondary = f.damaging && (f.ails.some(c => c !== 'trap') || !!f.otherSecondary || f.flinch > 0 || (f.statWho === 'target' && f.stats.length > 0));   // binding (Fire Spin...) is a primary effect
+    f.selfSecondary = f.damaging && f.statWho === 'self' && f.stats.length > 0 && !selfDrops && !f.setStat;
+    f.secondary = f.targetSecondary || f.selfSecondary;
+    cache.set(slug, f);
+    return f;
+  }
+  /** Sheer Force boosts moves with a secondary effect. Self-inflicted drops (Close Combat, Overheat, ...) are not secondary effects. */
+  const hasSecondary = slug => get(slug).secondary;
+  const thawsUser = slug => THAWS_USER.has(slug);
+  const thawsTarget = (slug, moveType) => moveType === 'fire' || THAWS_TARGET.has(slug);
+
+  // ---------- blocking rules ----------
+  const ignoresAbility = A => !!(A && A.ability && IGNORES_ABILITY.has(A.ability));
+  const titleCase = s => String(s).replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  const abName = ab => titleCase(ab);
+
+  /** Why a status / volatile condition can't be inflicted on T, or null. env: { weather, terrain, tConds (target side conditions), self: bool, powder: bool, thunderWave: bool } */
+  function statusBlock(code, T, A, env) {
+    const types = T.types || [], ab = ignoresAbility(A) && !env.self ? null : T.ability;
+    if (code === 'yawn') { if ((T.vol || []).includes('yawn')) return 'already drowsy'; return statusBlock('slp', T, A, env); }
+    if (code === 'taunt' || code === 'encore' || code === 'disable' || code === 'torment' || code === 'heal-block' || code === 'embargo' || code === 'nightmare') {
+      if ((T.vol || []).includes(code)) return `already ${VOL_LABEL[code].toLowerCase()}`;
+      if (ab === 'aroma-veil') return 'Aroma Veil';
+      if (code === 'taunt' && ab === 'oblivious') return 'Oblivious';
+      if ((code === 'encore' || code === 'disable') && !T.last) return 'it hasn’t used a move yet';
+      if (code === 'nightmare' && T.status !== 'slp') return 'only works on a sleeping target';
+      return null;
+    }
+    if (MAJOR.has(code)) {
+      if (T.status) return `already ${STATUS_LABEL[T.status].toLowerCase()}`;
+      if (ab === 'comatose') return 'Comatose';
+      if (ab === 'purifying-salt') return 'Purifying Salt';
+      if (ab === 'leaf-guard' && (env.weather === 'sun' || env.weather === 'harsh-sun')) return 'Leaf Guard in sun';
+    } else if (code === 'conf') {
+      if ((T.vol || []).includes('conf')) return 'already confused';
+      if (ab === 'own-tempo') return 'Own Tempo';
+    } else if (code === 'seed') {
+      if (types.includes('grass')) return 'Grass types are immune to Leech Seed';
+      if ((T.vol || []).includes('seed')) return 'already seeded';
+    } else if (code === 'trap') {
+      if (types.includes('ghost')) return 'Ghost types can’t be trapped';
+      if ((T.vol || []).includes('trap')) return 'already trapped';
+    }
+    if (code === 'brn') { if (types.includes('fire')) return 'Fire types can’t be burned'; if (['water-veil', 'water-bubble', 'thermal-exchange'].includes(ab)) return abName(ab); }
+    if (code === 'par') { if (types.includes('electric')) return 'Electric types can’t be paralyzed'; if (ab === 'limber') return 'Limber'; }
+    if (code === 'frz') {
+      if (types.includes('ice')) return 'Ice types can’t be frozen';
+      if (ab === 'magma-armor') return 'Magma Armor';
+      if (env.weather === 'sun' || env.weather === 'harsh-sun') return 'harsh sunlight prevents freezing';
+    }
+    if (code === 'psn' || code === 'tox') {
+      if ((types.includes('poison') || types.includes('steel')) && !(A && A.ability === 'corrosion' && !env.self)) return `${types.includes('poison') ? 'Poison' : 'Steel'} types can’t be poisoned`;
+      if (ab === 'immunity' || ab === 'pastel-veil') return abName(ab);
+    }
+    if (code === 'slp') {
+      if (['insomnia', 'vital-spirit', 'sweet-veil'].includes(ab)) return abName(ab);
+      if (T.grounded && env.terrain === 'electric') return 'Electric Terrain';
+    }
+    if ((MAJOR.has(code) || code === 'conf') && T.grounded && env.terrain === 'misty') return 'Misty Terrain';
+    if ((MAJOR.has(code) || code === 'conf') && env.tConds && env.tConds.safeguard && !env.self && !(A && A.ability === 'infiltrator')) return 'Safeguard';
+    if (env.powder && !env.self) { if (types.includes('grass')) return 'Grass types are immune to powder moves'; if (ab === 'overcoat') return 'Overcoat'; if (T.item === 'safety-goggles') return 'Safety Goggles'; }
+    if (env.thunderWave && types.includes('ground')) return 'Ground types are immune to Thunder Wave';
+    return null;
+  }
+
+  /** Sort out stat changes aimed at `owner`. source: 'self' (the owner's own move/ability) or 'foe' (an opponent's).
+      Returns { applied:{stat:delta}, reflected:{stat:delta}, blocked:[reasons], triggers:['defiant'|'competitive'] } */
+  function statChanges(changes, owner, attacker, env, source, secondary) {
+    const out = { applied: {}, reflected: {}, blocked: [], triggers: [] };
+    const foe = source === 'foe', ab = foe && ignoresAbility(attacker) ? null : owner.ability;
+    for (const [stat, d0] of changes) {
+      let d = d0;
+      if (foe && d < 0) {
+        if (secondary && (ab === 'shield-dust')) { out.blocked.push('Shield Dust'); continue; }
+        if (secondary && owner.item === 'covert-cloak') { out.blocked.push('Covert Cloak'); continue; }
+        if (['clear-body', 'white-smoke', 'full-metal-body'].includes(ab)) { out.blocked.push(abName(ab)); continue; }
+        if (ab === 'hyper-cutter' && stat === 'attack') { out.blocked.push('Hyper Cutter'); continue; }
+        if (ab === 'big-pecks' && stat === 'defense') { out.blocked.push('Big Pecks'); continue; }
+        if (ab === 'mirror-armor') { out.reflected[stat] = (out.reflected[stat] || 0) + d; continue; }
+        if (owner.item === 'clear-amulet') { out.blocked.push('Clear Amulet'); continue; }
+        if (env && env.tConds && env.tConds.mist && !(attacker && attacker.ability === 'infiltrator')) { out.blocked.push('Mist'); continue; }
+      }
+      if (owner.ability === 'contrary') d = -d; else if (owner.ability === 'simple') d *= 2;
+      out.applied[stat] = (out.applied[stat] || 0) + d;
+      if (foe && d < 0) { if (owner.ability === 'defiant') out.triggers.push('defiant'); else if (owner.ability === 'competitive') out.triggers.push('competitive'); }
+    }
+    return out;
+  }
+  const stageLabel = (stat, d) => `${d > 0 ? '+' : '−'}${Math.abs(d)} ${STAT_SHORT[stat]}`;
+  const changesLabel = changes => changes.map(([s, d]) => stageLabel(s, d)).join(', ');
+
+  // ---------- what a move can do to one target ----------
+  /** A = attacker facts, T = target facts (null for a move with no target), env = { weather, terrain, tConds, move: {slug, type, contact, powder, flags}, targetMoved: bool, selfTarget: bool }.
+      Returns { items: [{ id, kind, code, label, chance, auto, blocked, secondary, oneOf }], notes: [] }
+      kind: 'status' | 'vol' | 'flinch' | 'stat'. auto = certain (100%) and not blocked; otherwise it's a checkbox the user ticks if it happened. */
+  function targetPlan(slug, A, T, env) {
+    const f0 = get(slug), items = [], notes = [];
+    let f = f0;
+    if (f0.terrain && env.terrain && f0.terrain[env.terrain]) f = Object.assign({}, f0, f0.terrain[env.terrain]);
+    if (!T) return { items, notes, move: f };
+    const sf = A && A.ability === 'sheer-force' && f.secondary, sere = A && A.ability === 'serene-grace';
+    const ch = (base, secondary) => (sere && secondary && base < 100 ? Math.min(100, base * 2) : base);
+    const add = it => { it.auto = !it.blocked && !f.conditional && it.chance >= 100; items.push(it); };
+    const common = { powder: !!(env.move && env.move.powder), thunderWave: slug === 'thunder-wave', weather: env.weather, terrain: env.terrain, tConds: env.tConds };
+    if (sf) {
+      notes.push('Sheer Force removes this move’s extra effect.');
+    } else {
+      const secBlock = () => {
+        if (!f.targetSecondary) return null;
+        if (!ignoresAbility(A) && T.ability === 'shield-dust') return 'Shield Dust';
+        if (T.item === 'covert-cloak') return 'Covert Cloak';
+        return null;
+      };
+      // ailments
+      f.ails.forEach(code => {
+        const sec = f.targetSecondary;
+        const blocked = secBlock() || statusBlock(code, T, A, common);
+        const isMajor = MAJOR.has(code);
+        add({ id: (isMajor ? 'status:' : 'vol:') + code, kind: isMajor ? 'status' : 'vol', code, label: isMajor ? STATUS_LABEL[code] : VOL_LABEL[code], chance: ch(f.ailChance, sec), secondary: sec, blocked, oneOf: f.ails.length > 1, conditional: f.conditional });
+      });
+      // flinch
+      if (f.flinch > 0) {
+        let blocked = secBlock();
+        if (!blocked && !ignoresAbility(A) && T.ability === 'inner-focus') blocked = 'Inner Focus';
+        if (!blocked && env.targetMoved && slug !== 'upper-hand') blocked = 'it already moved this turn';
+        add({ id: 'flinch', kind: 'flinch', code: 'flinch', label: 'Flinched', chance: ch(f.flinch, true), secondary: true, blocked });
+      } else if (f.damaging && A && !(env.move && env.move.noExtras)) {
+        // King's Rock / Razor Fang / Stench: 10% flinch on moves that don't already have a flinch chance
+        if (A.item === 'kings-rock' || A.item === 'razor-fang' || A.ability === 'stench') {
+          let blocked = secBlock() || null;
+          if (!blocked && !ignoresAbility(A) && T.ability === 'inner-focus') blocked = 'Inner Focus';
+          if (!blocked && env.targetMoved) blocked = 'it already moved this turn';
+          add({ id: 'flinch', kind: 'flinch', code: 'flinch', label: 'Flinched', chance: ch(10, true), secondary: true, blocked, source: A.ability === 'stench' ? 'Stench' : titleCase(A.item) });
+        }
+      }
+      // attacker abilities that poison on hit
+      if (f.damaging && A && (A.ability === 'toxic-chain' || (A.ability === 'poison-touch' && env.move && env.move.contact && A.item !== 'protective-pads'))) {
+        const code = A.ability === 'toxic-chain' ? 'tox' : 'psn';
+        add({ id: 'status:' + code, kind: 'status', code, label: STATUS_LABEL[code], chance: 30, secondary: false, blocked: statusBlock(code, T, A, common), source: abName(A.ability) });
+      }
+      // stat changes on the target (never the user)
+      if (f.stats.length && f.statWho === 'target' && !env.selfTarget) {
+        const sec = f.targetSecondary;
+        const blockedAll = secBlock();
+        const res = statChanges(f.stats, T, A, env, 'foe', sec);
+        const none = !Object.keys(res.applied).length && !Object.keys(res.reflected).length;
+        add({ id: 'stat:target', kind: 'stat', who: 'target', changes: f.stats, label: changesLabel(f.stats), chance: ch(f.statChance, sec), secondary: sec,
+          blocked: blockedAll || (none ? [...new Set(res.blocked)].join(', ') || null : null), note: Object.keys(res.reflected).length ? 'Mirror Armor reflects it' : (T.ability === 'contrary' ? 'Contrary reverses it' : null) });
+      }
+    }
+    return { items, notes, move: f };
+  }
+
+  /** Effects on the user (once per move): stat changes, HP cost, fainting. Returns { items, notes }. */
+  function selfPlan(slug, A, env) {
+    const f = get(slug), items = [], notes = [];
+    if (f.stats.length && f.statWho === 'self') {
+      const sf = A && A.ability === 'sheer-force' && f.selfSecondary;
+      if (sf) notes.push('Sheer Force removes the user’s stat change.');
+      else {
+        const chance = (A && A.ability === 'serene-grace' && f.selfSecondary && f.statChance < 100) ? Math.min(100, f.statChance * 2) : f.statChance;
+        items.push({ id: 'stat:self', kind: 'stat', who: 'self', changes: f.stats, label: changesLabel(f.stats), chance, auto: chance >= 100 && !f.onKo, secondary: f.selfSecondary, onKo: !!f.onKo, setStat: !!f.setStat });
+      }
+    }
+    return { items, notes, move: f };
+  }
+
+  // ---------- reactions when a Pokémon is hit ----------
+  // Only used when the holder's ability is SURE. 'self' changes the holder's stages, 'attacker' changes the attacker's.
+  const ON_HIT = {
+    'weak-armor': m => (m.physical ? { self: [['defense', -1], ['speed', 2]] } : null),
+    'stamina': () => ({ self: [['defense', 1]] }),
+    'justified': m => (m.type === 'dark' ? { self: [['attack', 1]] } : null),
+    'rattled': m => (['bug', 'ghost', 'dark'].includes(m.type) ? { self: [['speed', 1]] } : null),
+    'water-compaction': m => (m.type === 'water' ? { self: [['defense', 2]] } : null),
+    'steam-engine': m => (m.type === 'fire' || m.type === 'water' ? { self: [['speed', 6]] } : null),
+    'thermal-exchange': m => (m.type === 'fire' ? { self: [['attack', 1]] } : null),
+    'anger-point': m => (m.crit ? { self: [['attack', 6]] } : null),
+    'gooey': m => (m.contact ? { attacker: [['speed', -1]] } : null),
+    'tangling-hair': m => (m.contact ? { attacker: [['speed', -1]] } : null),
+  };
+  const onHit = (ability, m) => { const fn = ON_HIT[ability]; return fn ? fn(m) : null; };
+  // Contact abilities that can inflict a status on the attacker: [[status, total chance]] (Effect Spore picks one of three).
+  const CONTACT_STATUS = { static: [['par']], 'flame-body': [['brn']], 'poison-point': [['psn']], 'effect-spore': [['par', 'psn', 'slp']] };
+  const CONTACT_CHANCE = 30;
+  const hasContact = (move, A) => !!(move && move.contact) && !(A && (A.item === 'protective-pads' || A.ability === 'long-reach'));
+  /** Reactive status options (the attacker may get a status from touching the target). cand = [{ ability, p }] the target could have. */
+  function reactivePlan(move, A, candidates, env) {
+    const out = [];
+    if (!hasContact(move, A) || !A) return out;
+    candidates.forEach(c => {
+      const def = CONTACT_STATUS[c.ability]; if (!def) return;
+      def[0].forEach(code => {
+        const blocked = statusBlock(code, A, null, Object.assign({}, env, { self: false, powder: c.ability === 'effect-spore', tConds: env.aConds }));
+        out.push({ id: 'react:' + c.ability + ':' + code, kind: 'react', ability: c.ability, code, label: STATUS_LABEL[code], chance: CONTACT_CHANCE, p: c.p, blocked, oneOf: def[0].length > 1 });
+      });
+    });
+    return out;
+  }
+  /** HP the attacker loses for touching / hitting the target or just using the move: [{frac, label}]. T = target facts. */
+  function attackerHpCosts(slug, A, T, env, hit) {
+    const out = [], f = get(slug);
+    if (!A || !hit || !f.damaging) return out;
+    const guard = A.ability === 'magic-guard';
+    const sheer = A.ability === 'sheer-force' && f.secondary;
+    if (A.item === 'life-orb' && !guard && !sheer) out.push({ frac: 0.1, label: 'Life Orb', round: 'floor' });
+    if (hasContact(env.move, A) && T && !guard) {
+      if (T.ability === 'rough-skin' || T.ability === 'iron-barbs') out.push({ frac: 1 / 8, label: abName(T.ability), round: 'floor' });
+      if (T.item === 'rocky-helmet') out.push({ frac: 1 / 6, label: 'Rocky Helmet', round: 'floor' });
+    }
+    return out;
+  }
+  function selfCost(slug, A) {
+    const c = get(slug).selfHp; if (!c) return null;
+    if (A && A.ability === 'magic-guard' && (slug === 'mind-blown' || slug === 'steel-beam')) return null;
+    return c;
+  }
+  /** Why the user's HP after the move is worth asking for (recoil / drain / crash / a Struggle). Empty when nothing applies. */
+  function selfHpReasons(slug, missed) {
+    const f = get(slug), r = [];
+    if (!missed) { if (f.drain < 0) r.push('recoil'); else if (f.drain > 0) r.push('drain'); }
+    if (f.crash && missed) r.push('crash damage');
+    if (slug === 'struggle' && !missed) r.push('recoil');
+    return r;
+  }
+
+  // ---------- abilities that absorb a move ("it had no effect") ----------
+  // type: the move type absorbed. heal: fraction of max HP restored. boost: stat changes for the holder. vol: a volatile flag (Flash Fire's boost). none: only prevents the move.
+  const ABSORB = {
+    'volt-absorb': { type: 'electric', heal: 0.25 }, 'water-absorb': { type: 'water', heal: 0.25 }, 'dry-skin': { type: 'water', heal: 0.25 }, 'earth-eater': { type: 'ground', heal: 0.25 },
+    'lightning-rod': { type: 'electric', boost: [['special-attack', 1]] }, 'storm-drain': { type: 'water', boost: [['special-attack', 1]] },
+    'motor-drive': { type: 'electric', boost: [['speed', 1]] }, 'sap-sipper': { type: 'grass', boost: [['attack', 1]] },
+    'well-baked-body': { type: 'fire', boost: [['defense', 2]] }, 'flash-fire': { type: 'fire', vol: 'flashfire' },
+    'wind-rider': { wind: true, boost: [['attack', 1]] }, 'levitate': { type: 'ground', none: true },
+  };
+  const WIND_MOVES = new Set(['aeroblast', 'air-cutter', 'bleakwind-storm', 'blizzard', 'fairy-wind', 'gust', 'heat-wave', 'hurricane', 'icy-wind', 'petal-blizzard', 'sandsear-storm', 'springtide-storm', 'twister', 'wildbolt-storm', 'razor-wind', 'whirlwind', 'tailwind']);
+  /** Abilities that would make a move of this type do nothing. */
+  const absorbers = (slug, type) => Object.keys(ABSORB).filter(a => (ABSORB[a].type && ABSORB[a].type === type) || (ABSORB[a].wind && WIND_MOVES.has(slug)));
+  /** What an absorbing ability does for its holder: { boosts, heal (fraction), vol, label }. */
+  function absorbEffect(ability, owner) {
+    const d = ABSORB[ability]; if (!d) return null;
+    const out = { boosts: {}, heal: d.heal || 0, vol: d.vol || null, label: '' };
+    if (d.boost) { out.boosts = statChanges(d.boost, Object.assign({}, owner, { ability }), null, null, 'self', false).applied; out.label = changesLabel(Object.entries(out.boosts)); }
+    else if (d.heal) out.label = `heals ${Math.round(d.heal * 100)}%`;
+    else if (d.vol) out.label = 'fire moves get stronger';
+    else out.label = 'no effect';
+    return out;
+  }
+
+  // ---------- protection ----------
+  // punish: what touching the protector does to a contact attacker.
+  const PROTECT = {
+    'protect': {}, 'detect': {}, 'max-guard': {}, 'endure': { endure: true },
+    'spiky-shield': { punish: { hp: 1 / 8 } }, 'baneful-bunker': { punish: { status: 'psn' } }, 'burning-bulwark': { punish: { status: 'brn' } },
+    'kings-shield': { damagingOnly: true, punish: { stat: [['attack', -1]] } }, 'silk-trap': { damagingOnly: true, punish: { stat: [['speed', -1]] } },
+    'obstruct': { damagingOnly: true, punish: { stat: [['defense', -2]] } },
+  };
+  const SIDE_GUARD = { 'wide-guard': 'blocks spread moves', 'quick-guard': 'blocks priority moves', 'mat-block': 'blocks damaging moves', 'crafty-shield': 'blocks status moves' };
+  const BYPASS_PROTECT = new Set(['feint', 'phantom-force', 'shadow-force', 'hyperspace-fury', 'hyperspace-hole']);
+  const protName = s => (s === 'kings-shield' ? 'King’s Shield' : titleCase(s));
+  const isProtect = slug => !!PROTECT[slug];
+  const isSideGuard = slug => !!SIDE_GUARD[slug];
+  /** Can the move get past this protection? move: { slug, damaging, contact }. Returns { blocks, note }. */
+  function protectCheck(protSlug, move, A) {
+    const d = PROTECT[protSlug];
+    if (!d || d.endure) return { blocks: false, note: d && d.endure ? 'Endure leaves it on at least 1 HP' : null };
+    if (BYPASS_PROTECT.has(move.slug)) return { blocks: false, note: `${titleCase(move.slug)} goes through protection` };
+    if (d.damagingOnly && !move.damaging) return { blocks: false, note: null };
+    if (A && A.ability === 'unseen-fist' && move.contact) return { blocks: false, note: `Unseen Fist goes through protection${ruleset === 'champions' ? ' (only ¼ damage in Champions)' : ''}` };
+    return { blocks: true, note: null };
+  }
+  /** Whether a side-wide guard (Wide Guard, Quick Guard, Mat Block, Crafty Shield) stops this move. move: { damaging, spread, priority }. */
+  function guardBlocks(guard, move) {
+    if (guard === 'wide-guard') return !!move.spread && move.damaging;
+    if (guard === 'quick-guard') return move.priority > 0;
+    if (guard === 'mat-block') return move.damaging;
+    if (guard === 'crafty-shield') return !move.damaging;
+    return false;
+  }
+  /** What a contact attacker suffers for touching a protecting Pokémon: [{ kind:'hp'|'status'|'stat', ... , blocked }]. */
+  function protectPunish(protSlug, A, move, env) {
+    const d = PROTECT[protSlug], out = [];
+    if (!d || !d.punish || !A || !hasContact(move, A)) return out;
+    const p = d.punish;
+    if (p.hp && A.ability !== 'magic-guard') out.push({ kind: 'hp', frac: p.hp, label: `${protName(protSlug)}: loses ${Math.round(p.hp * 1000) / 10}% HP` });
+    if (p.status) {
+      const blocked = statusBlock(p.status, A, null, { self: false, tConds: env && env.aConds, weather: env && env.weather, terrain: env && env.terrain });
+      out.push({ kind: 'status', code: p.status, blocked, label: `${protName(protSlug)}: ${STATUS_LABEL[p.status].toLowerCase()}` });
+    }
+    if (p.stat) {
+      const res = statChanges(p.stat, A, { ability: null }, { tConds: env && env.aConds }, 'foe', false);
+      out.push({ kind: 'stat', changes: p.stat, res, blocked: !Object.keys(res.applied).length && !Object.keys(res.reflected).length ? ([...new Set(res.blocked)].join(', ') || null) : null, label: `${protName(protSlug)}: ${changesLabel(p.stat)}` });
+    }
+    return out;
+  }
+  /** Chance that Protect works when it has been used successfully `streak` turns in a row (standard rules: 1, 1/3, 1/9, ...). */
+  const protectChance = streak => (streak > 0 ? Math.pow(1 / 3, Math.min(streak, 6)) : 1);
+
+  // ---------- moves a Pokémon is locked into or barred from ----------
+  const RAMPAGE = new Set(['outrage', 'thrash', 'petal-dance', 'raging-fury']);   // locked in for 2–3 turns, then confused
+  const CHOICE_ITEMS = new Set(['choice-band', 'choice-specs', 'choice-scarf']);
+  const isChoice = F => !!F && (CHOICE_ITEMS.has(F.item) || F.ability === 'gorilla-tactics');
+  /** p: battle-state part { last, vol, volD, lock:{move,n}, choice }, F: facts (item, ability). movesInfo(slug) → {status:boolean}.
+      Returns { only: slug|null, onlyWhy, ban: {slug: why}, noStatus: bool, why: [labels for the card] } */
+  function restrictions(p, F) {
+    const r = { only: null, onlyWhy: '', ban: {}, noStatus: false, why: [] };
+    if (!p) return r;
+    const vol = p.vol || [], D = p.volD || {};
+    if (p.lock && p.lock.move) { r.only = p.lock.move; r.onlyWhy = `rampage, turn ${p.lock.n} of 2–3`; }
+    else if (vol.includes('encore') && D.encore) { r.only = D.encore; r.onlyWhy = 'Encore'; }
+    else if (p.choice && isChoice(F)) { r.only = p.choice; r.onlyWhy = F.ability === 'gorilla-tactics' ? 'Gorilla Tactics' : titleCase(F.item); }
+    if (vol.includes('disable') && D.disable) r.ban[D.disable] = 'Disable';
+    if (vol.includes('torment') && p.last) r.ban[p.last] = 'Torment';
+    if (vol.includes('taunt')) r.noStatus = true;
+    if (r.only) r.why.push(`must use ${titleCase(r.only)} (${r.onlyWhy})`);
+    if (vol.includes('taunt')) r.why.push('can’t use status moves (Taunt)');
+    Object.entries(r.ban).forEach(([m, w]) => r.why.push(`can’t use ${titleCase(m)} (${w})`));
+    return r;
+  }
+
+  window.SimMoves = { get, hasSecondary, thawsUser, thawsTarget, statusBlock, statChanges, targetPlan, selfPlan, onHit, reactivePlan, attackerHpCosts, selfCost, selfHpReasons, hasContact,
+    absorbers, absorbEffect, ABSORB, isProtect, isSideGuard, protectCheck, protectPunish, protectChance, guardBlocks, PROTECT, SIDE_GUARD, RAMPAGE, restrictions, isChoice, setRuleset, VOL_TURNS,
+    changesLabel, stageLabel, STATUS_LABEL, VOL_LABEL, MAJOR, PATCH, CONTACT_CHANCE };
+})();

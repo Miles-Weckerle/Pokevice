@@ -216,3 +216,19 @@
 .sm-turnbar .reset-btn { padding: 5px 12px; font-size: 12px; }
 .sm-comp-actions .sm-go { padding: 7px 14px; font-size: 13px; }
 .sm-speedcard .sm-foot { font-size: 10.5px; }
+
+/* ----- move effects: status / flinch / stat-change checkboxes under each target ----- */
+.sm-fx { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border, rgba(127,127,127,.3)); font-size: 12px; }
+.sm-fx .sm-fxc { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; background: var(--panel, transparent); border-radius: 999px; padding: 2px 9px 2px 6px; outline: 1px solid var(--border, rgba(127,127,127,.35)); }
+.sm-fx .sm-fxc:has(input:checked) { outline-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.sm-fx .sm-fxc small, .sm-fxno small, .sm-fxauto small { color: var(--text-dim); font-size: 11px; }
+.sm-fxno { color: var(--text-dim); text-decoration: line-through; text-decoration-color: rgba(127,127,127,.5); }
+.sm-fxno small { text-decoration: none; display: inline-block; }
+.sm-fxauto { color: var(--accent); }
+.sm-fx-self { margin: 2px 0 0; }
+.sm-fxlog { color: var(--accent); }
+.sm-fx input[type=number] { width: 90px; }
+
+/* absorb / protect / lock extras */
+.sm-absorb { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.sm-absorb select { font-size: 12px; padding: 2px 4px; }

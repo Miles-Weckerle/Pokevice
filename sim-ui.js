@@ -33,33 +33,12 @@
   const CLEARS_OWN_HAZARDS = new Set(['rapid-spin', 'mortal-spin', 'tidy-up']);
   const BREAKS_SCREENS = new Set(['brick-break', 'psychic-fangs', 'raging-bull']);
   const isFieldMove = s => !!(WEATHER_MOVES[s] || TERRAIN_MOVES[s] || ROOM_MOVES[s] || SIDE_MOVES[s] || s === 'spikes' || s === 'defog' || CLEARS_OWN_HAZARDS.has(s));
-  // self: stage changes on the user; target: stage changes on each Pokémon hit; status: condition inflicted on each target
-  const MOVE_EFFECTS = {
-    'swords-dance': { self: { attack: 2 } }, 'nasty-plot': { self: { 'special-attack': 2 } }, 'calm-mind': { self: { 'special-attack': 1, 'special-defense': 1 } },
-    'dragon-dance': { self: { attack: 1, speed: 1 } }, 'bulk-up': { self: { attack: 1, defense: 1 } }, agility: { self: { speed: 2 } }, 'rock-polish': { self: { speed: 2 } },
-    'quiver-dance': { self: { 'special-attack': 1, 'special-defense': 1, speed: 1 } }, 'shell-smash': { self: { attack: 2, 'special-attack': 2, speed: 2, defense: -1, 'special-defense': -1 } },
-    'iron-defense': { self: { defense: 2 } }, 'acid-armor': { self: { defense: 2 } }, barrier: { self: { defense: 2 } }, amnesia: { self: { 'special-defense': 2 } }, coil: { self: { attack: 1, defense: 1 } },
-    'work-up': { self: { attack: 1, 'special-attack': 1 } }, growth: { self: { attack: 1, 'special-attack': 1 } }, 'tail-glow': { self: { 'special-attack': 3 } }, 'hone-claws': { self: { attack: 1 } },
-    'cosmic-power': { self: { defense: 1, 'special-defense': 1 } }, 'victory-dance': { self: { attack: 1, defense: 1, speed: 1 } }, 'belly-drum': { self: { attack: 6 } },
-    'close-combat': { self: { defense: -1, 'special-defense': -1 } }, superpower: { self: { attack: -1, defense: -1 } }, 'draco-meteor': { self: { 'special-attack': -2 } },
-    overheat: { self: { 'special-attack': -2 } }, 'leaf-storm': { self: { 'special-attack': -2 } }, 'fleur-cannon': { self: { 'special-attack': -2 } }, 'make-it-rain': { self: { 'special-attack': -1 } },
-    'hammer-arm': { self: { speed: -1 } }, 'v-create': { self: { defense: -1, 'special-defense': -1, speed: -1 } }, 'armor-cannon': { self: { defense: -1, 'special-defense': -1 } },
-    'dragon-ascent': { self: { defense: -1, 'special-defense': -1 } }, 'headlong-rush': { self: { defense: -1, 'special-defense': -1 } },
-    'icy-wind': { target: { speed: -1 } }, electroweb: { target: { speed: -1 } }, 'bulldoze': { target: { speed: -1 } }, snarl: { target: { 'special-attack': -1 } },
-    'struggle-bug': { target: { 'special-attack': -1 } }, 'parting-shot': { target: { attack: -1, 'special-attack': -1 } }, charm: { target: { attack: -2 } }, screech: { target: { defense: -2 } },
-    'fake-tears': { target: { 'special-defense': -2 } }, growl: { target: { attack: -1 } }, leer: { target: { defense: -1 } }, tickle: { target: { attack: -1, defense: -1 } },
-    'metal-sound': { target: { 'special-defense': -2 } }, 'string-shot': { target: { speed: -2 } }, 'scary-face': { target: { speed: -2 } }, 'baby-doll-eyes': { target: { attack: -1 } },
-    'noble-roar': { target: { attack: -1, 'special-attack': -1 } }, 'breaking-swipe': { target: { attack: -1 } }, lunge: { target: { attack: -1 } }, 'trop-kick': { target: { attack: -1 } },
-    'spirit-break': { target: { 'special-attack': -1 } }, 'mystical-fire': { target: { 'special-attack': -1 } }, 'chilling-water': { target: { attack: -1 } }, 'bitter-malice': { target: { attack: -1 } },
-    'will-o-wisp': { status: 'brn' }, 'thunder-wave': { status: 'par' }, glare: { status: 'par' }, 'stun-spore': { status: 'par' }, toxic: { status: 'tox' }, 'poison-powder': { status: 'psn' },
-    spore: { status: 'slp' }, 'sleep-powder': { status: 'slp' }, hypnosis: { status: 'slp' }, sing: { status: 'slp' }, 'lovely-kiss': { status: 'slp' }, 'dark-void': { status: 'slp' }, nuzzle: { status: 'par' },
-  };
   // How a move picks its targets, from PokeAPI's move target (falls back to a built-in table when that data isn't loaded).
   function targetMode(slug) {
     if (isFieldMove(slug)) return 'field';
-    const fx = MOVE_EFFECTS[slug];
+    const fx = SimMoves.get(slug);
     const t = (sim.extras.get(slug) || {}).target;
-    if (!t) return fx && fx.self && !fx.target && !fx.status ? 'self' : 'single';
+    if (!t) return fx.statWho === 'self' && !fx.ails.length ? 'self' : 'single';
     if (t === 'selected-pokemon' || t === 'selected-pokemon-me-first' || t === 'random-opponent' || t === 'specific-move' || t === 'user-or-ally') return 'single';
     if (t === 'all-opponents' || t === 'all-other-pokemon') return 'spread';
     if (t === 'ally') return 'ally';
@@ -115,7 +94,7 @@
     if (CalcEngine.FIXED_HITS[slug]) hits = CalcEngine.FIXED_HITS[slug];
     return {
       name: slug, label: formatName(slug), type: info.type || 'normal', category: info.damageClass || 'physical', bp: info.power || 0, hits: (opts && opts.hits) || hits,
-      crit: !!(opts && opts.crit) || CalcEngine.ALWAYS_CRIT.has(slug), flags: new Set(ex.flags || []), hasSecondary: ex.chance != null,
+      crit: !!(opts && opts.crit) || CalcEngine.ALWAYS_CRIT.has(slug), flags: new Set(ex.flags || []), hasSecondary: SimMoves.hasSecondary(slug),
       target: opts && opts.target !== undefined ? opts.target : (ex.target || null),
     };
   }
@@ -177,7 +156,7 @@
       weather: f.weather, terrain: f.terrain,
       label: slot.nickname || monDisplayName(mon), types: mon.types, base: mon.stats, level: level(), nature: slot.nature || 'hardy', sp: slot.evs, ivs: isChamp() ? null : slot.ivs,
       ability: effMega('mine', i, ms) ? (mon.abilities[0] || {}).name : slot.ability, item: slot.item, status: ms ? ms.status : '', curHp: ms ? ms.hp : null,
-      boosts: ms ? ms.boosts : {}, canEvolve: !mon.isFinalEvolution, weight: mon.weight, tailwind: conds ? conds.tailwind : false,
+      boosts: ms ? ms.boosts : {}, canEvolve: !mon.isFinalEvolution, weight: mon.weight, tailwind: conds ? conds.tailwind : false, flags: { flashFire: !!(ms && (ms.vol || []).includes('flashfire')) },
     };
   }
   const mineEngine = (i, ms, conds, fld) => SimEngine.toEngineMon(mineSpec(i, ms, conds, fld), isChamp());
@@ -203,7 +182,7 @@
     if (effMega('foe', i, fs) && !fs.know.itemKnown) b.item = stoneSlugFor(S.foe[i].name, fs.mega) || b.item;
     const spec = {
       label: monDisplayName(mon), types: mon.types, base: mon.stats, level: level(), nature: b.nature, sp: b.sp, ability: b.ability, item: b.item, status: fs.status,
-      hpPct: fs.hpPct, boosts: fs.boosts, canEvolve: !mon.isFinalEvolution, weight: mon.weight, tailwind: conds ? conds.tailwind : false,
+      hpPct: fs.hpPct, boosts: fs.boosts, canEvolve: !mon.isFinalEvolution, weight: mon.weight, tailwind: conds ? conds.tailwind : false, flags: { flashFire: (fs.vol || []).includes('flashfire') },
       weather: f.weather, terrain: f.terrain,
     };
     if (inf && inf.ranges && scenario !== 'prior') {
@@ -227,23 +206,103 @@
   }
 
   // ---------- battle state: replay of the log ----------
-  function newMine(i) { const slot = S.myTeam[i]; const m = mineEngine(i, null, null); return { hp: m.stats.hp, status: '', boosts: emptyBoosts(), mega: null, active: S.leadsMine.includes(i), fainted: false }; }
-  function newFoe() { return { hpPct: 100, status: '', boosts: emptyBoosts(), mega: null, active: false, fainted: false, revealed: [], know: { item: null, itemKnown: false, ability: null, abilityKnown: false } }; }
+  // Per-Pokémon state that only lasts while it stays in: volatile conditions (+ their turns left / the move they point at), the last move used, Protect, rampage and Choice locks.
+  const volReset = () => ({ vol: [], volT: {}, volD: {}, last: null, prot: null, protStreak: 0, protUsed: false, lock: null, choice: null });
+  function newMine(i) { const slot = S.myTeam[i]; const m = mineEngine(i, null, null); return Object.assign({ hp: m.stats.hp, status: '', boosts: emptyBoosts(), mega: null, active: S.leadsMine.includes(i), fainted: false }, volReset()); }
+  function newFoe() { return Object.assign({ hpPct: 100, status: '', boosts: emptyBoosts(), mega: null, active: false, fainted: false, revealed: [], know: { item: null, itemKnown: false, ability: null, abilityKnown: false } }, volReset()); }
   const abilityOfActive = (st, side, i) => (side === 'mine' ? mineSpec(i, st.mine[i], null).ability : foeAssumedAbility(i, st.foe[i]));
+  /** An ability we can rely on: my own, or an opponent's that's locked in or its only possible one. Guesses are never used to block an effect. */
+  function sureAbility(st, side, i) {
+    if (side === 'mine') return mineSpec(i, st.mine[i], null).ability || null;
+    const fs = st.foe[i];
+    if (fs.know.abilityKnown) return fs.know.ability || null;
+    const mon = foeMonOf(i, fs);
+    if (effMega('foe', i, fs) && mon && mon.abilities[0]) return mon.abilities[0].name;
+    return mon && mon.abilities.length === 1 ? mon.abilities[0].name : null;
+  }
+  /** Plain facts about one Pokémon for SimMoves' rules. */
+  function factsOf(st, side, i) {
+    const p = side === 'mine' ? st.mine[i] : st.foe[i];
+    const mon = side === 'mine' ? mineMonOf(i, p) : foeMonOf(i, p);
+    const types = (mon && mon.types) || [], ability = sureAbility(st, side, i);
+    const item = side === 'mine' ? (S.myTeam[i].item || null) : (p.know.itemKnown ? p.know.item : null);
+    return { side, i, types, ability, item, status: p.status || '', vol: p.vol || [], last: p.last || null, grounded: !!st.field.gravity || !(types.includes('flying') || ability === 'levitate' || item === 'air-balloon') };
+  }
+  /** Context a move's effects depend on. */
+  function fxEnv(st, actorSide, targetSide, slug, crit) {
+    const em = engMove(slug);
+    return { weather: st.field.weather, terrain: st.field.terrain, tConds: st.side[targetSide].conds, aConds: st.side[actorSide].conds,
+      move: { slug, type: em.type, contact: em.flags.has('contact'), powder: em.flags.has('powder'), physical: em.category === 'physical', crit: !!crit } };
+  }
+  const bump = (p, changes) => { if (p) for (const [k, v] of Object.entries(changes)) p.boosts[k] = clamp((p.boosts[k] || 0) + v, -6, 6); };
+  const addVol = (p, code) => {
+    if (!p.vol) p.vol = []; if (!p.volT) p.volT = {}; if (!p.volD) p.volD = {};
+    if (!p.vol.includes(code)) p.vol.push(code);
+    if (SimMoves.VOL_TURNS[code]) p.volT[code] = SimMoves.VOL_TURNS[code];
+    if ((code === 'encore' || code === 'disable') && p.last) p.volD[code] = p.last;   // the move it points at
+  };
+  /** End of turn: count down Taunt / Encore / Disable / Yawn…, forget Protect and side guards, drop a rampage lock that wasn't used. */
+  function endOfTurnUpkeep(st) {
+    for (const side of ['mine', 'foe']) {
+      (side === 'mine' ? st.mine : st.foe).forEach((p, i) => {
+        if (!p.active || p.fainted || (side === 'foe' && !S.foe[i].name)) return;
+        for (const code of Object.keys(p.volT || {})) {
+          if (--p.volT[code] > 0) continue;
+          delete p.volT[code]; if (p.volD) delete p.volD[code]; p.vol = (p.vol || []).filter(v => v !== code);
+          if (code === 'yawn' && !p.status && !SimMoves.statusBlock('slp', factsOf(st, side, i), null, { self: false, weather: st.field.weather, terrain: st.field.terrain, tConds: st.side[side].conds })) p.status = 'slp';
+        }
+        if (!p.protUsed) p.protStreak = 0;
+        p.prot = null; p.protUsed = false;
+        if (p.lock) { if (p.lock.used) p.lock.used = false; else p.lock = null; }
+      });
+    }
+    st.guard = { mine: {}, foe: {} };
+  }
+  /** After a move is logged: remember it for Encore / Disable / Torment / Choice, start or extend Protect and rampage locks, set up side guards. */
+  function recordMoveUse(st, ev) {
+    const slug = ev.move, side = ev.actor.s, a = side === 'mine' ? st.mine[ev.actor.i] : st.foe[ev.actor.i];
+    if (!a) return;
+    a.last = slug; a.choice = slug;
+    // Protect family: works at 1, 1/3, 1/9… if used turn after turn
+    if (SimMoves.isProtect(slug) || slug === 'wide-guard' || slug === 'quick-guard') {
+      if (ev.missed) a.protStreak = 0;
+      else { if (SimMoves.isProtect(slug)) a.prot = slug; else st.guard[side][slug] = true; a.protUsed = true; a.protStreak = (a.protStreak || 0) + 1; }
+    } else if (SimMoves.isSideGuard(slug) && !ev.missed) st.guard[side][slug] = true;
+    // Outrage / Thrash / Petal Dance / Raging Fury: locked in for 2–3 turns, then confused
+    if (SimMoves.RAMPAGE.has(slug)) {
+      const n = a.lock && a.lock.move === slug ? a.lock.n + 1 : 1;
+      if (ev.rampageEnd || n >= 3) {
+        a.lock = null;
+        const idx = ev.actor.i;
+        if (!SimMoves.statusBlock('conf', factsOf(st, side, idx), null, { self: true, terrain: st.field.terrain, tConds: st.side[side].conds })) addVol(a, 'conf');
+      } else a.lock = { move: slug, n, used: true };
+    } else a.lock = null;
+  }
+  /** Rules about which moves this Pokémon may pick right now (Encore, Disable, Torment, Taunt, rampage, Choice). */
+  const restrictionsOf = (st, side, i) => SimMoves.restrictions(side === 'mine' ? st.mine[i] : st.foe[i], factsOf(st, side, i));
   function autoField(st, side, i) {
     const ab = abilityOfActive(st, side, i);
     if (WEATHER_SETTERS[ab]) { st.field.weather = WEATHER_SETTERS[ab]; delete st.timers['f:weather']; }
     if (TERRAIN_SETTERS[ab]) { st.field.terrain = TERRAIN_SETTERS[ab]; delete st.timers['f:terrain']; }
   }
   // Intimidate: -1 Attack to every active opponent that doesn't have a blocking ability.
-  const INTIMIDATE_BLOCKERS = new Set(['clear-body', 'white-smoke', 'hyper-cutter', 'inner-focus', 'oblivious', 'own-tempo', 'scrappy', 'full-metal-body', 'mirror-armor', 'guard-dog']);
+  // Contrary / Simple / Defiant / Competitive / Rattled / Guard Dog / Mirror Armor still react to it.
+  const INTIMIDATE_BLOCKERS = new Set(['clear-body', 'white-smoke', 'hyper-cutter', 'inner-focus', 'oblivious', 'own-tempo', 'scrappy', 'full-metal-body']);
   function autoIntimidate(st, side, i) {
     if (abilityOfActive(st, side, i) !== 'intimidate') return;
     const opp = side === 'mine' ? 'foe' : 'mine', list = opp === 'mine' ? st.mine : st.foe;
+    const user = side === 'mine' ? st.mine[i] : st.foe[i];
     list.forEach((p, k) => {
       if (!p.active || p.fainted || (opp === 'foe' && !S.foe[k].name)) return;
-      if (INTIMIDATE_BLOCKERS.has(abilityOfActive(st, opp, k))) return;
-      p.boosts.attack = clamp((p.boosts.attack || 0) - 1, -6, 6);
+      const ab = abilityOfActive(st, opp, k);
+      if (INTIMIDATE_BLOCKERS.has(ab)) return;
+      if (ab === 'guard-dog') { bump(p, { attack: 1 }); return; }
+      const res = SimMoves.statChanges([['attack', -1]], { ability: ab }, { ability: null }, null, 'foe', false);
+      bump(p, res.applied);
+      if (res.triggers.includes('defiant')) bump(p, { attack: 2 });
+      if (res.triggers.includes('competitive')) bump(p, { 'special-attack': 2 });
+      if (ab === 'rattled') bump(p, { speed: 1 });
+      if (Object.keys(res.reflected).length) bump(user, res.reflected);
     });
   }
 
@@ -281,20 +340,104 @@
       for (const side of ['mine', 'foe']) { setCondValue(st, side, 'stealthRock', false, 0, ''); setCondValue(st, side, 'spikes', 0, 0, ''); }
     } else if (CLEARS_OWN_HAZARDS.has(slug)) { setCondValue(st, me, 'stealthRock', false, 0, ''); setCondValue(st, me, 'spikes', 0, 0, ''); }
 
-    const fx = MOVE_EFFECTS[slug];
     const part = (s, i) => (s === 'mine' ? st.mine[i] : st.foe[i]);
-    const bump = (p, changes) => { if (p) for (const [k, v] of Object.entries(changes)) p.boosts[k] = clamp((p.boosts[k] || 0) + v, -6, 6); };
-    if (fx && fx.self) {
-      const actor = part(me, ev.actor.i);
-      if (slug === 'belly-drum') actor.boosts.attack = 6; else bump(actor, fx.self);
+    const f = SimMoves.get(slug), em = engMove(slug), actor = part(me, ev.actor.i);
+    const aFacts = () => factsOf(st, me, ev.actor.i);
+    const maxOf = (s, i) => (s === 'mine' ? maxHpOf(i, st) : 100);
+    /** HP (mine) / % (opponent) lost by a Pokémon; a negative amount heals. */
+    const lose = (s, i, amount) => {
+      const p = part(s, i); if (!p) return;
+      if (s === 'mine') p.hp = clamp(Math.round(p.hp - amount), 0, maxHpOf(i, st)); else p.hpPct = clamp(Math.round((p.hpPct - amount) * 10) / 10, 0, 100);
+      if ((s === 'mine' ? p.hp : p.hpPct) <= 0) { p.fainted = true; p.active = false; }
+    };
+    const fracAmount = (s, i, frac, round) => (s === 'mine' ? (round === 'ceil' ? Math.ceil(maxOf(s, i) * frac) : Math.max(1, Math.floor(maxOf(s, i) * frac))) : frac * 100);
+    const userGaveHp = !!(ev.self && ev.self.lost != null);   // the user typed its own HP after the move, so don't guess recoil / Life Orb on top of it
+    const applyStatItem = (it, p, T, A, env, source) => {
+      const res = SimMoves.statChanges(it.changes, T, A, env, source, it.secondary);
+      bump(p, res.applied);
+      res.triggers.forEach(t => bump(p, t === 'defiant' ? { attack: 2 } : { 'special-attack': 2 }));
+      if (Object.keys(res.reflected).length) bump(actor, res.reflected);
+    };
+
+    if (actor.status === 'frz' && SimMoves.thawsUser(slug)) actor.status = '';
+    // the user's own stat changes
+    const aNow = aFacts(), chosenSelf = new Set(ev.selfFx || []), anyKo = ev.targets.some(t => t.fainted);
+    for (const it of SimMoves.selfPlan(slug, aNow, null).items) {
+      if (it.onKo ? !anyKo : !(it.auto || chosenSelf.has(it.id))) continue;
+      if (it.setStat) { actor.boosts[it.changes[0][0]] = aNow.ability === 'contrary' ? -it.changes[0][1] : it.changes[0][1]; continue; }
+      bump(actor, SimMoves.statChanges(it.changes, aNow, null, null, 'self', false).applied);
     }
+    let lifeOrbDone = false;
     for (const tr of ev.targets) {
-      if (tr.immune || (tr.s === me && tr.i === ev.actor.i)) continue;
-      const p = part(tr.s, tr.i); if (!p || p.fainted) continue;
-      if (fx && fx.target && tr.s !== me) bump(p, fx.target);
-      if (fx && fx.status && tr.s !== me && !p.status) p.status = fx.status;
-      if (BREAKS_SCREENS.has(slug) && tr.s !== me && tr.lost > 0) for (const k of ['reflect', 'lightScreen', 'auroraVeil']) setCondValue(st, tr.s, k, false, 0, '');
+      if (tr.s === me && tr.i === ev.actor.i) continue;
+      const p = part(tr.s, tr.i); if (!p) continue;
+      const damaging = em.category !== 'status';
+      const env = fxEnv(st, me, tr.s, slug, ev.crit);
+      env.targetMoved = st.moved.has(`${tr.s}:${tr.i}`);
+      // "no effect" because of an absorbing ability (Volt Absorb, Sap Sipper, Flash Fire, Lightning Rod…)
+      if (tr.immune) {
+        const eff = tr.absorb && !p.fainted ? SimMoves.absorbEffect(tr.absorb, factsOf(st, tr.s, tr.i)) : null;
+        if (eff) {
+          bump(p, eff.boosts);
+          if (eff.heal) lose(tr.s, tr.i, -fracAmount(tr.s, tr.i, eff.heal, 'floor'));
+          if (eff.vol) addVol(p, eff.vol);
+        }
+        continue;
+      }
+      // stopped by Protect / Spiky Shield / Wide Guard…: no damage or effects, but a contact move can be punished
+      if (tr.blocked) {
+        if (SimMoves.isProtect(tr.blocked)) {
+          for (const pn of SimMoves.protectPunish(tr.blocked, aFacts(), env.move, env)) {
+            if (pn.blocked) continue;
+            if (pn.kind === 'hp') lose(me, ev.actor.i, fracAmount(me, ev.actor.i, pn.frac, 'floor'));
+            else if (pn.kind === 'status') { if (!actor.status) actor.status = pn.code; }
+            else if (pn.kind === 'stat') {
+              bump(actor, pn.res.applied);
+              pn.res.triggers.forEach(t => bump(actor, t === 'defiant' ? { attack: 2 } : { 'special-attack': 2 }));
+              if (Object.keys(pn.res.reflected).length) bump(p, pn.res.reflected);
+            }
+          }
+        }
+        continue;
+      }
+      if (slug === 'feint') { p.prot = null; st.guard[tr.s] = {}; }   // Feint lifts the protection
+      if (!p.fainted) {
+        if (damaging && p.status === 'frz' && SimMoves.thawsTarget(slug, em.type)) p.status = '';           // a Fire move thaws it
+        if (f.cures && f.cures.target && f.cures.target.includes(p.status)) p.status = '';                    // Wake-Up Slap, Smelling Salts, ...
+        const T = factsOf(st, tr.s, tr.i), A = aFacts(), chosen = new Set(tr.fx || []);
+        for (const it of SimMoves.targetPlan(slug, A, T, env).items) {
+          if (it.blocked || !(it.auto || chosen.has(it.id))) continue;
+          if (it.kind === 'status') { if (!p.status) p.status = it.code; }
+          else if (it.kind === 'vol') addVol(p, it.code);
+          else if (it.kind === 'stat') applyStatItem(it, p, T, A, env, 'foe');
+        }
+        if (BREAKS_SCREENS.has(slug) && tr.s !== me && tr.lost > 0) for (const k of ['reflect', 'lightScreen', 'auroraVeil']) setCondValue(st, tr.s, k, false, 0, '');
+        // reactions to being hit by a damaging move (Weak Armor, Stamina, Justified, Gooey, ...) — only for abilities we're sure about
+        const oh = damaging ? SimMoves.onHit(T.ability, Object.assign({}, env.move, { contact: SimMoves.hasContact(env.move, A) })) : null;
+        if (oh && oh.self) bump(p, SimMoves.statChanges(oh.self, T, null, null, 'self', false).applied);
+        if (oh && oh.attacker) bump(actor, SimMoves.statChanges(oh.attacker, A, T, null, 'foe', false).applied);
+        // a contact ability paralysed / burned / poisoned the attacker (ticked by the user)
+        for (const id of (tr.react || [])) {
+          const [, ab, code] = id.split(':'), A2 = aFacts();
+          if (!actor.status && !SimMoves.statusBlock(code, A2, null, Object.assign({}, env, { self: false, powder: ab === 'effect-spore', tConds: st.side[me].conds }))) actor.status = code;
+        }
+      }
+      // what touching or hitting it costs the user (Life Orb, Rough Skin, Iron Barbs, Rocky Helmet)
+      if (!userGaveHp && damaging) {
+        for (const c of SimMoves.attackerHpCosts(slug, aFacts(), factsOf(st, tr.s, tr.i), env, true)) {
+          if (c.label === 'Life Orb') { if (lifeOrbDone) continue; lifeOrbDone = true; }
+          lose(me, ev.actor.i, fracAmount(me, ev.actor.i, c.frac, c.round));
+        }
+      }
     }
+    // cures that aren't aimed at a target
+    if (f.cures && f.cures.self && f.cures.self.includes(actor.status)) actor.status = '';
+    if (f.cures && f.cures.party) (me === 'mine' ? st.mine : st.foe).forEach(p => { p.status = ''; });
+    if (f.restSelf) { actor.status = 'slp'; if (me === 'mine') actor.hp = maxHpOf(ev.actor.i, st); else actor.hpPct = 100; }
+    // paying HP to use the move (Belly Drum, Substitute, Mind Blown, ...) and moves that make the user faint
+    const cost = userGaveHp ? null : SimMoves.selfCost(slug, aFacts());
+    if (cost) lose(me, ev.actor.i, fracAmount(me, ev.actor.i, cost.frac, cost.round));
+    if (f.faints) { if (me === 'mine') actor.hp = 0; else actor.hpPct = 0; actor.fainted = true; actor.active = false; }
   }
   // ----- end-of-turn damage / healing -----
   // Poison (1/8), Toxic (n/16), burn (1/16; 1/8 before Gen 7), Sandstorm (and Hail before Gen 9), Leftovers / Black Sludge, Grassy Terrain, plus the
@@ -348,7 +491,7 @@
     return notes;
   }
   function initialState() {
-    const st = { turn: 1, resNotes: new Map(), field: { weather: '', terrain: '', trickRoom: false, gravity: false, magicRoom: false, wonderRoom: false }, side: { mine: { conds: emptyConds() }, foe: { conds: emptyConds() } }, mine: [], foe: [], timers: {} };
+    const st = { turn: 1, moved: new Set(), resNotes: new Map(), field: { weather: '', terrain: '', trickRoom: false, gravity: false, magicRoom: false, wonderRoom: false }, side: { mine: { conds: emptyConds() }, foe: { conds: emptyConds() } }, mine: [], foe: [], timers: {}, guard: { mine: {}, foe: {} } };
     S.myTeam.forEach((_, i) => st.mine.push(newMine(i)));
     S.foe.forEach((f, i) => { const fs = newFoe(); fs.active = S.leadsFoe.includes(i); st.foe.push(fs); });
     S.leadsMine.forEach(i => autoField(st, 'mine', i));
@@ -363,18 +506,27 @@
     switch (ev.t) {
       case 'turn': {
         if (S.autoResidual !== false) { const notes = applyResiduals(st); if (notes.length) st.resNotes.set(ev, notes); }
-        st.turn++; tickTimers(st); break;
+        endOfTurnUpkeep(st);
+        st.turn++; st.moved.clear(); tickTimers(st); break;
       }
       case 'move': {
         if (ev.actor.s === 'foe' && ev.move && !st.foe[ev.actor.i].revealed.includes(ev.move)) st.foe[ev.actor.i].revealed.push(ev.move);
         for (const tr of ev.targets) {
-          const p = part(tr.s, tr.i); if (!p || tr.immune) continue;
+          const p = part(tr.s, tr.i); if (!p || tr.immune || tr.blocked) continue;
           if (tr.s === 'mine') {
             p.hp = tr.fainted ? 0 : clamp(p.hp - (tr.lost || 0), 0, maxHpOf(tr.i, st));
           } else p.hpPct = tr.fainted ? 0 : clamp(p.hpPct - (tr.lost || 0), 0, 100);
           if (tr.fainted || (tr.s === 'mine' ? p.hp <= 0 : p.hpPct <= 0)) { p.fainted = true; p.active = false; }
         }
+        // the user's own HP after recoil / drain / crash damage, as typed in
+        if (ev.self && ev.self.lost != null) {
+          const a = part(ev.actor.s, ev.actor.i);
+          if (ev.actor.s === 'mine') a.hp = clamp(Math.round(a.hp - ev.self.lost), 0, maxHpOf(ev.actor.i, st)); else a.hpPct = clamp(Math.round((a.hpPct - ev.self.lost) * 10) / 10, 0, 100);
+          if (ev.actor.s === 'mine' ? a.hp <= 0 : a.hpPct <= 0) { a.fainted = true; a.active = false; }
+        }
         if (!ev.missed) applyMoveEffects(st, ev);
+        recordMoveUse(st, ev);
+        st.moved.add(`${ev.actor.s}:${ev.actor.i}`);
         break;
       }
       case 'set': {
@@ -396,7 +548,7 @@
       case 'know': { const k = st.foe[ev.i].know; if (ev.what === 'item') { k.item = ev.value; k.itemKnown = ev.value !== undefined && ev.locked !== false; } else { k.ability = ev.value; k.abilityKnown = ev.locked !== false; } break; }
       case 'switch': {
         const side = ev.side, out = part(side, ev.out), inn = part(side, ev.in);
-        if (out) { out.active = false; out.boosts = emptyBoosts(); out.toxN = 0; }
+        if (out) { out.active = false; out.boosts = emptyBoosts(); out.toxN = 0; Object.assign(out, volReset()); }
         if (inn) { inn.active = true; inn.fainted = false; }
         autoField(st, side, ev.in);
         autoIntimidate(st, side, ev.in);
@@ -406,6 +558,7 @@
     }
   }
   function replay() {
+    SimMoves.setRuleset(isChamp() ? 'champions' : 'mainline');
     const st = initialState();
     for (const ev of S.log) applyEvent(st, ev);
     UI.curField = st.field;
@@ -655,6 +808,20 @@
     return BOOST_KEYS.map(k => { const v = boosts[k] || 0; return v ? `<span class="sm-stage ${v > 0 ? 'up' : 'down'}">${STAT_LABELS[k]} ${v > 0 ? '+' : ''}${v}</span>` : ''; }).join('');
   }
   const statusChip = s => (s ? `<span class="sm-stage down">${esc(STATUS_OPTS.find(o => o[0] === s)[1])}</span>` : '');
+  /** Badges for volatile conditions (with turns left / the move they point at), Protect, rampage and Choice locks. */
+  function volChips(p, F) {
+    const out = (p.vol || []).map(k => {
+      let t = SimMoves.VOL_LABEL[k] || k;
+      if (p.volD && p.volD[k]) t += `: ${formatName(p.volD[k])}`;
+      if (p.volT && p.volT[k]) t += ` · ${p.volT[k]} left`;
+      return `<span class="sm-stage down">${esc(t)}</span>`;
+    });
+    if (p.prot) out.push(`<span class="sm-stage up" title="Moves aimed at it this turn are blocked unless they get through protection">${esc(formatName(p.prot))}</span>`);
+    if (p.lock) out.push(`<span class="sm-stage down" title="Locked in for 2–3 turns, then it becomes confused">Locked: ${esc(formatName(p.lock.move))} · turn ${p.lock.n} of 2–3</span>`);
+    else if (p.choice && F && SimMoves.isChoice(F) && !(p.vol || []).includes('encore')) out.push(`<span class="sm-stage down" title="Choice item: stuck with this move until it switches out">Locked: ${esc(formatName(p.choice))}</span>`);
+    if (p.protStreak > 0 && !p.prot) out.push(`<span class="sm-stage" title="Protect-style moves get less likely to work when used turn after turn">Protect next: ${Math.round(SimMoves.protectChance(p.protStreak) * 100)}%</span>`);
+    return out.join('');
+  }
 
   function mineCardHtml(i, st, infer, actF) {
     const slot = S.myTeam[i], ms = st.mine[i], mon = mineMonOf(i, ms), m = mineEngine(i, ms, st.side.mine.conds);
@@ -701,7 +868,7 @@
         <div><b>${esc(slot.nickname || monDisplayName(mon))}</b><div class="sm-types">${mon.types.map(tbadge).join('')}</div>
         <div class="sm-dim">${esc(formatName(m.ability || '—'))} · ${esc(slot.item ? formatName(slot.item) : 'no item')}</div></div></div>
       <div class="sm-hp"><div class="hp-track"><div class="hp-fill ${pct <= 20 ? 'low' : pct <= 50 ? 'mid' : 'ok'}" style="width:${pct}%"></div></div><span>${ms.hp} / ${m.stats.hp} HP (${Math.round(pct)}%)</span></div>
-      <div class="sm-stagerow">${stagesHtml('mine', i, ms.boosts)}${statusChip(ms.status)}${ms.mega ? '<span class="sm-stage up">Mega Evolved</span>' : ''}<span class="sm-dim">Spe ${m.speedFinal}</span></div>
+      <div class="sm-stagerow">${stagesHtml('mine', i, ms.boosts)}${statusChip(ms.status)}${volChips(ms, factsOf(st, 'mine', i))}${ms.mega ? '<span class="sm-stage up">Mega Evolved</span>' : ''}<span class="sm-dim">Spe ${m.speedFinal}</span></div>
       <div class="sm-moves"><div class="sm-dim">Your moves — damage to each opposing Pokémon <small>(likely · range across possible bulk)</small></div>${moveRows || '<div class="sm-dim">No moves on this set.</div>'}</div>
       ${megaBoxes}
       <button type="button" class="sm-linkbtn" data-act="edit" data-side="mine" data-i="${i}">${editing ? 'Close overrides' : 'Override…'}</button>${editing ? overrideHtml('mine', i, st, stone) : ''}</div>`;
@@ -780,7 +947,7 @@
         <div><b>${esc(monDisplayName(mon))}</b><div class="sm-types">${mon.types.map(tbadge).join('')}</div>
         <div class="sm-dim">${ab ? esc(formatName(ab)) + (abLocked ? ' (locked)' : abOdds.length > 1 ? (abNarrowed ? ' (narrowed)' : ' (likely)') : '') : 'ability unknown'}</div></div></div>
       <div class="sm-hp"><div class="hp-track"><div class="hp-fill ${fs.hpPct <= 20 ? 'low' : fs.hpPct <= 50 ? 'mid' : 'ok'}" style="width:${fs.hpPct}%"></div></div><span>${fmtPct(fs.hpPct)}% HP</span></div>
-      <div class="sm-stagerow">${stagesHtml('foe', j, fs.boosts)}${statusChip(fs.status)}${fs.mega ? '<span class="sm-stage up">Mega Evolved</span>' : ''}</div>
+      <div class="sm-stagerow">${stagesHtml('foe', j, fs.boosts)}${statusChip(fs.status)}${volChips(fs, factsOf(st, 'foe', j))}${fs.mega ? '<span class="sm-stage up">Mega Evolved</span>' : ''}</div>
       <div class="sm-selrow">${abSelect}${itemSelect}</div>
       ${revealed ? `<div class="sm-seen"><span class="sm-dim">Seen</span> ${revealed}</div>` : ''}
       <div class="sm-moves"><div class="sm-dim">What they threaten <small>(likely · max-investment)</small></div>${threats}</div>
@@ -876,11 +1043,23 @@
       const tr = ev.targets.map((t, k) => {
         const before = ev.snap && ev.snap.targets[k] ? (t.s === 'mine' ? ev.snap.targets[k].hp : ev.snap.targets[k].hpPct) : null;
         const left = t.lost != null && before != null ? Math.max(0, Math.round((before - t.lost) * 10) / 10) : null;
-        const what = t.immune ? 'was unaffected' : t.fainted ? 'fainted' : left == null ? '' : `${left}${t.s === 'foe' ? '% left' : ' HP left'}${t.lost < 0 ? ' (healed)' : ''}`;
+        const what = t.blocked ? `blocked it with ${formatName(t.blocked)}` : t.immune ? (t.absorb ? `absorbed it (${formatName(t.absorb)})` : 'was unaffected') : t.fainted ? 'fainted' : left == null ? '' : `${left}${t.s === 'foe' ? '% left' : ' HP left'}${t.lost < 0 ? ' (healed)' : ''}`;
         return `${who(t.s, t.i)} ${what}`.trim();
       }).join(', ');
       const note = ev.missed ? '' : fieldMoveNote(ev);
-      return `<b>${esc(who(ev.actor.s, ev.actor.i))}</b> used ${esc(formatName(ev.move))}${ev.crit ? ' (crit)' : ''}${ev.missed ? ' — missed' : ''}${tr ? ' → ' + esc(tr) : ''}${note ? ` <span class="sm-dim">· ${esc(note)}</span>` : ''}`;
+      // effects the user ticked: status, flinch, stat changes, contact reactions
+      const mf = SimMoves.get(ev.move), eff = [];
+      if (!ev.missed) {
+        ev.targets.forEach(t => {
+          const bits = (t.fx || []).map(id => id === 'flinch' ? 'flinched' : id === 'stat:target' ? SimMoves.changesLabel(mf.stats) : (SimMoves.STATUS_LABEL[id.split(':')[1]] || SimMoves.VOL_LABEL[id.split(':')[1]] || id).toLowerCase());
+          (t.react || []).forEach(id => eff.push(`${who(ev.actor.s, ev.actor.i)} ${(SimMoves.STATUS_LABEL[id.split(':')[2]] || '').toLowerCase()} by ${formatName(id.split(':')[1])}`));
+          if (bits.length) eff.push(`${who(t.s, t.i)} ${bits.join(', ')}`);
+        });
+        if ((ev.selfFx || []).length) eff.push(`user ${SimMoves.changesLabel(mf.stats)}`);
+      }
+      if (ev.rampageEnd) eff.push('rampage ended — user is confused');
+      if (ev.self && ev.self.lost != null) eff.push(`user ${ev.self.lost < 0 ? 'healed' : 'lost'} ${Math.abs(ev.self.lost)}${ev.actor.s === 'mine' ? ' HP' : '%'}`);
+      return `<b>${esc(who(ev.actor.s, ev.actor.i))}</b> used ${esc(formatName(ev.move))}${ev.crit ? ' (crit)' : ''}${ev.missed ? ' — missed' : ''}${tr ? ' → ' + esc(tr) : ''}${note ? ` <span class="sm-dim">· ${esc(note)}</span>` : ''}${eff.length ? ` <span class="sm-fxlog">· ${esc(eff.join('; '))}</span>` : ''}`;
     }
     if (ev.t === 'switch') return `${esc(who(ev.side, ev.out))} → ${esc(who(ev.side, ev.in))} switched in`;
     if (ev.t === 'turn') return `<i>Turn ${ev.n} begins</i>`;
@@ -897,14 +1076,132 @@
     return '';
   }
 
+  /** Abilities a Pokémon could have, for contact reactions: [{ability, p}] (p = 1 when we're sure). Opponents we're unsure about list their likely ones. */
+  function abilityCandidates(st, side, i) {
+    const sure = sureAbility(st, side, i);
+    if (sure) return [{ ability: sure, p: 1 }];
+    if (side === 'mine') return [];
+    const pri = foePri(i, st.foe[i]);
+    return pri ? pri.abilities.filter(x => x.p >= 0.2).map(x => ({ ability: x.slug, p: x.p })) : [];
+  }
+  /** Abilities that could have absorbed this move on this target: [{ability, p}]. A sure ability is used as is; an unknown opponent lists its possible ones. */
+  function absorbOptions(st, c, a) {
+    const em = engMove(c.move), all = SimMoves.absorbers(c.move, em.type);
+    if (!all.length) return [];
+    const sure = sureAbility(st, a.s, a.i);
+    if (sure) return all.includes(sure) ? [{ ability: sure, p: 1 }] : [];
+    if (a.s === 'mine') return [];
+    const fs = st.foe[a.i], names = (foeMonOf(a.i, fs).abilities || []).map(x => x.name), pri = foePri(a.i, fs);
+    const pOf = ab => { const x = pri && pri.abilities.find(y => y.slug === ab); return x ? x.p : 0; };
+    return all.filter(ab => names.includes(ab)).map(ab => ({ ability: ab, p: pOf(ab) })).sort((x, y) => y.p - x.p);
+  }
+  /** "Absorbed by …" picker shown once "no effect" is ticked, plus what the ability does. */
+  function absorbHtml(st, a, t, opts) {
+    const eff = t.absorb ? SimMoves.absorbEffect(t.absorb, factsOf(st, a.s, a.i)) : null;
+    return `<div class="sm-fx"><label class="sm-absorb">Absorbed by <select data-cmp="absorb" data-s="${a.s}" data-i="${a.i}"><option value="">not sure</option>${opts.map(o => `<option value="${o.ability}"${t.absorb === o.ability ? ' selected' : ''}>${esc(formatName(o.ability))}${o.p && o.p < 1 ? ` · ${Math.round(o.p * 100)}% likely` : ''}</option>`).join('')}</select></label>
+      ${eff ? `<span class="sm-fxauto">→ ${esc(eff.label)}</span>` : '<small class="sm-dim">Pick the ability to apply its boost or healing (and lock it in for the opponent).</small>'}</div>`;
+  }
+  /** Protection that could have stopped this move on this target: { opts: [protect / guard slug], notes } */
+  function blockOptions(st, c, a, isStatus, mode) {
+    const out = { opts: [], notes: [] }, p = a.s === 'mine' ? st.mine[a.i] : st.foe[a.i];
+    if (!p || !c.move) return out;
+    const em = engMove(c.move), A = factsOf(st, c.side, c.i), contact = em.flags.has('contact');
+    if (p.prot) {
+      const chk = SimMoves.protectCheck(p.prot, { slug: c.move, damaging: !isStatus, contact }, A);
+      if (chk.blocks) out.opts.push(p.prot); else if (chk.note) out.notes.push(chk.note);
+    }
+    const prio = (moveDetails.get(c.move) || {}).priority || 0;
+    Object.keys((st.guard && st.guard[a.s]) || {}).forEach(g => { if (SimMoves.guardBlocks(g, { damaging: !isStatus, spread: mode === 'spread', priority: prio })) out.opts.push(g); });
+    return out;
+  }
+  /** What a blocked contact move costs the attacker (Spiky Shield, Baneful Bunker, King's Shield…). */
+  function blockedHtml(st, c, a, t) {
+    if (!SimMoves.isProtect(t.blocked)) return '';
+    const A = factsOf(st, c.side, c.i), env = fxEnv(st, c.side, a.s, c.move, c.crit);
+    const items = SimMoves.protectPunish(t.blocked, A, env.move, env);
+    return items.length ? `<div class="sm-fx">${items.map(it => it.blocked ? `<span class="sm-fxno" title="${esc(it.blocked)}">${esc(it.label)} ✕ <small>${esc(it.blocked)}</small></span>` : `<span class="sm-fxauto">→ attacker: ${esc(it.label.replace(/^[^:]+: /, ''))}</span>`).join('')}</div>` : '';
+  }
+  const fxChance = it => `${Math.round(it.chance * 10) / 10}%${it.oneOf ? ' (one of)' : ''}${it.source ? ' · ' + esc(it.source) : ''}`;
+  const fxBox = (attrs, checked, label, chance, title) => `<label class="chk sm-fxc"${title ? ` title="${esc(title)}"` : ''}><input type="checkbox" ${attrs}${checked ? ' checked' : ''}> ${esc(label)} <small>${chance}</small></label>`;
+  /** The "what else did it do?" checkboxes under one target: status / flinch / stat changes from the move, and contact reactions on the attacker. */
+  function targetFxHtml(st, c, a, t) {
+    const A = factsOf(st, c.side, c.i), T = factsOf(st, a.s, a.i), env = fxEnv(st, c.side, a.s, c.move, c.crit);
+    env.targetMoved = st.moved.has(`${a.s}:${a.i}`);
+    const plan = SimMoves.targetPlan(c.move, A, T, env), out = [];
+    const at = `data-cmp="fx" data-s="${a.s}" data-i="${a.i}"`;
+    plan.items.forEach(it => {
+      if (it.blocked) out.push(`<span class="sm-fxno" title="${esc(it.blocked)}">${esc(it.label)} ✕ <small>${esc(it.blocked)}</small></span>`);
+      else if (it.auto) out.push(`<span class="sm-fxauto">→ ${esc(it.label)}${it.note ? ` <small>${esc(it.note)}</small>` : ''}</span>`);
+      else out.push(fxBox(`${at} data-fx="${it.id}"`, (t.fx || []).includes(it.id), it.label, fxChance(it), it.conditional || it.note || ''));
+    });
+    if (em0(c.move).category !== 'status') {
+      const reacts = SimMoves.reactivePlan(env.move, A, abilityCandidates(st, a.s, a.i), env);
+      reacts.forEach(r => {
+        const who = c.side === 'mine' ? (S.myTeam[c.i].nickname || 'yours') : 'attacker';
+        if (r.blocked) out.push(`<span class="sm-fxno" title="${esc(r.blocked)}">${esc(who)} ${esc(r.label.toLowerCase())} ✕ <small>${esc(r.blocked)}</small></span>`);
+        else out.push(fxBox(`data-cmp="react" data-s="${a.s}" data-i="${a.i}" data-fx="${r.id}"`, (t.react || []).includes(r.id), `Attacker ${r.label.toLowerCase()}`, `${esc(formatName(r.ability))} ${r.oneOf ? '(one of) ' : ''}${SimMoves.CONTACT_CHANCE}%${r.p < 1 ? ` · ${Math.round(r.p * 100)}% likely ability` : ''}`));
+      });
+    }
+    return out.length || plan.notes.length ? `<div class="sm-fx">${out.join('')}${plan.notes.map(n => `<small class="sm-dim">${esc(n)}</small>`).join('')}</div>` : '';
+  }
+  const em0 = slug => engMove(slug);
+  /** Effects on the user (stat changes with a chance, costs, fainting) plus the optional recoil / drain HP box. */
+  function selfFxHtml(st, c) {
+    const A = factsOf(st, c.side, c.i), f = SimMoves.get(c.move), sp = SimMoves.selfPlan(c.move, A, null), out = [];
+    if (c.missed) sp.items.length = 0;   // a missed move does nothing to the user (except crash damage, handled by the HP box below)
+    sp.items.forEach(it => {
+      if (it.onKo) out.push(`<span class="sm-fxauto">→ user ${esc(it.label)} <small>if it KOs</small></span>`);
+      else if (it.auto) out.push(`<span class="sm-fxauto">→ user ${esc(it.label)}</span>`);
+      else out.push(fxBox(`data-cmp="selffx" data-fx="${it.id}"`, (c.selfFx || []).includes(it.id), `User ${it.label}`, `${it.chance}%`));
+    });
+    const me = c.side === 'mine' ? st.mine[c.i] : st.foe[c.i];
+    // Protect-style moves get less reliable when chained
+    if (SimMoves.isProtect(c.move) || c.move === 'wide-guard' || c.move === 'quick-guard') {
+      const n = me.protStreak || 0;
+      out.push(`<small class="sm-dim">${n ? `Used ${n} turn${n > 1 ? 's' : ''} in a row, so it works about ${Math.round(SimMoves.protectChance(n) * 100)}% of the time — tick “Failed / missed” if it didn’t.` : 'Works if it isn’t chained: used again next turn it works about 33% of the time.'}${isChamp() ? ' (Champions’ counter may be shorter — not confirmed.)' : ''}</small>`);
+    }
+    // rampage moves lock the user in for 2–3 turns, then confuse it
+    if (SimMoves.RAMPAGE.has(c.move)) {
+      const n = me.lock && me.lock.move === c.move ? me.lock.n + 1 : 1;
+      if (n === 1) out.push('<small class="sm-dim">Locks it into this move for 2–3 turns, then it becomes confused.</small>');
+      else if (n === 2) out.push(fxBox('data-cmp="rampend"', !!c.rampEnd, 'Rampage ended here — now confused', '', 'It lasts 2 or 3 turns in total; tick this if it stopped after this attack'));
+      else out.push('<span class="sm-fxauto">→ rampage ends, user becomes confused</span>');
+    }
+    const cost = c.missed ? null : SimMoves.selfCost(c.move, A);
+    if (cost) out.push(`<span class="sm-fxauto">→ user loses ${Math.round(cost.frac * 100)}% max HP</span>`);
+    if (f.faints && !c.missed) out.push('<span class="sm-fxauto">→ user faints</span>');
+    // damage the user will take for hitting / touching the target (Life Orb, Rough Skin, Iron Barbs, Rocky Helmet): applied automatically unless the user types its own HP
+    if (!c.missed && em0(c.move).category !== 'status' && (c.selfLeft === '' || c.selfLeft == null)) {
+      const seen = new Set();
+      c.targets.filter(t => !t.immune && !t.blocked && !(t.s === c.side && t.i === c.i)).forEach(t => {
+        SimMoves.attackerHpCosts(c.move, A, factsOf(st, t.s, t.i), fxEnv(st, c.side, t.s, c.move, c.crit), true).forEach(cost => {
+          const key = cost.label === 'Life Orb' ? 'Life Orb' : `${cost.label}:${t.s}:${t.i}`;
+          if (!seen.has(key)) { seen.add(key); out.push(`<span class="sm-fxauto">→ user loses ${Math.round(cost.frac * 1000) / 10}% max HP <small>${esc(cost.label)}</small></span>`); }
+        });
+      });
+    }
+    const noHit = c.missed || (c.targets.length > 0 && c.targets.every(t => t.blocked || t.immune));   // nothing was damaged: no recoil, but crash damage
+    const reasons = SimMoves.selfHpReasons(c.move, noHit);
+    const mine = c.side === 'mine', cur = mine ? st.mine[c.i].hp : fmtPct(st.foe[c.i].hpPct);
+    const hp = reasons.length ? `<span class="sm-lost"><input type="number" min="0" step="${mine ? 1 : 0.5}" data-cmp="selfleft" placeholder="${mine ? `HP left (now ${cur})` : `% left (now ${cur})`}" value="${esc(c.selfLeft ?? '')}"><small>user’s ${mine ? 'HP' : '%'} after ${reasons.join(' / ')} (optional)</small></span>` : '';
+    sp.notes.forEach(n => out.push(`<small class="sm-dim">${esc(n)}</small>`));
+    return out.length || hp ? `<div class="sm-fx sm-fx-self">${out.join('')}${hp}</div>` : '';
+  }
+
   function composerHtml(st) {
     const c = UI.composer; if (!c) return `<div class="sm-dim">Click a Pokémon's name to log what it did this turn, in the order moves happened.</div>`;
     const { side, i } = c;
     const actorMon = side === 'mine' ? mineMonOf(i, st.mine[i]) : foeMonOf(i, st.foe[i]);
     const actorLabel = side === 'mine' ? (S.myTeam[i].nickname || monDisplayName(actorMon)) : monDisplayName(actorMon);
     let moveOpts;
-    if (side === 'mine') moveOpts = (S.myTeam[i].moves || []).filter(Boolean);
-    else { const pri = foePri(i, st.foe[i]); moveOpts = [...new Set([...st.foe[i].revealed, ...(pri ? pri.moves.slice().sort((a, b) => b.p - a.p).map(m => m.slug) : [])])].filter(s => moveDetails.has(s)); }
+    // moves it may not use right now: locked in (rampage / Choice / Encore), Disabled, Tormented, Taunted
+    const R = restrictionsOf(st, side, i);
+    const isStatusMove = s => { try { return engMove(s).category === 'status'; } catch (e) { return false; } };
+    const allowed = s => !(R.only && s !== R.only) && !R.ban[s] && !(R.noStatus && isStatusMove(s));
+    if (side === 'mine') { moveOpts = (S.myTeam[i].moves || []).filter(Boolean); const ok = moveOpts.filter(allowed); if (ok.length) moveOpts = ok; }
+    else { const pri = foePri(i, st.foe[i]); moveOpts = [...new Set([...(R.only ? [R.only] : []), ...st.foe[i].revealed, ...(pri ? pri.moves.slice().sort((a, b) => b.p - a.p).map(m => m.slug) : [])])].filter(s => moveDetails.has(s) && allowed(s)); }
+    const restrictNote = R.why.length ? `<div class="sm-fx"><span class="sm-fxno">${R.why.map(esc).join(' · ')}</span></div>` : '';
+    const breaksRule = !!c.move && !allowed(c.move);
     const dl = side === 'foe' ? `<datalist id="sim-moves">${Array.from(actorMon.allMoveNames).filter(s => moveDetails.has(s)).map(s => `<option value="${esc(formatName(s))}">`).join('')}</datalist>` : '';
     const sel = c.move || '';
     const em = sel ? engMove(sel) : null;
@@ -924,16 +1221,25 @@
       const t = c.targets.find(x => x.s === a.s && x.i === a.i), isOn = !!t;
       const lab = a.s === 'mine' ? (S.myTeam[a.i].nickname || S.myTeam[a.i].displayName) : monDisplayName(foeMonOf(a.i, st.foe[a.i]));
       const mine = a.s === 'mine', forced = pool.length === 1 && (mode === 'self' || mode === 'ally');
-      const canImmune = !isStatus && a.s !== side;
+      const absorbOpts = a.s !== side ? absorbOptions(st, c, a) : [];
+      const canImmune = a.s !== side && (!isStatus || absorbOpts.length > 0);
+      const blockOpts = !(a.s === side && a.i === i) ? blockOptions(st, c, a, isStatus, mode) : { opts: [], notes: [] };
+      const blocked = !!(t && t.blocked);
       // KO: one click selects this target, marks it knocked out by the move, and logs the action
       const koBtn = isStatus ? '' : `<button type="button" class="sm-ko${t && t.fainted ? ' on' : ''}" data-act="ko-target" data-s="${a.s}" data-i="${a.i}" title="${t && t.fainted ? 'Marked as knocked out (click to undo)' : 'This move knocks it out — logs the action right away'}">${t && t.fainted ? 'KO’d ✓' : 'KO'}</button>`;
       const fainted = !!(t && t.fainted);
       return `<div class="sm-trow${isOn ? ' on' : ''}"><div class="sm-trow-top">${forced ? `<span class="${mine ? 'tm' : 'tf'}">${esc(lab)}</span>`
         : `<label class="chk"><input type="${mode === 'single' ? 'radio' : 'checkbox'}" name="sim-target" data-cmp="target" data-s="${a.s}" data-i="${a.i}"${isOn ? ' checked' : ''}> <span class="${mine ? 'tm' : 'tf'}">${esc(lab)}</span></label>`}${koBtn}</div>
-        ${isOn && (showHp || canImmune) ? `<span class="sm-lost">${showHp && !(t && t.immune) && !fainted ? `<input type="number" min="0" step="${mine ? 1 : 0.5}" data-cmp="left" data-s="${a.s}" data-i="${a.i}" placeholder="${mine ? `HP left (now ${st.mine[a.i].hp})` : `% left (now ${fmtPct(st.foe[a.i].hpPct)})`}" value="${t.left ?? ''}"><small>${mine ? 'HP after the move' : '% after the move'}</small>` : fainted ? '<small>Knocked out by this move.</small>' : ''}
-          ${canImmune && !fainted ? `<label class="chk" title="It didn't affect the target — reveals an immunity ability like Levitate or Flash Fire"><input type="checkbox" data-cmp="immune" data-s="${a.s}" data-i="${a.i}"${t.immune ? ' checked' : ''}> no effect</label>` : ''}</span>` : ''}</div>`;
+        ${isOn && (showHp || canImmune || blockOpts.opts.length) ? `<span class="sm-lost">${showHp && !(t && t.immune) && !blocked && !fainted ? `<input type="number" min="0" step="${mine ? 1 : 0.5}" data-cmp="left" data-s="${a.s}" data-i="${a.i}" placeholder="${mine ? `HP left (now ${st.mine[a.i].hp})` : `% left (now ${fmtPct(st.foe[a.i].hpPct)})`}" value="${t.left ?? ''}"><small>${mine ? 'HP after the move' : '% after the move'}</small>` : fainted ? '<small>Knocked out by this move.</small>' : ''}
+          ${canImmune && !fainted && !blocked ? `<label class="chk" title="It didn't affect the target — reveals an immunity ability like Levitate or Flash Fire"><input type="checkbox" data-cmp="immune" data-s="${a.s}" data-i="${a.i}"${t.immune ? ' checked' : ''}> no effect</label>` : ''}
+          ${blockOpts.opts.filter(() => !fainted && !(t && t.immune)).map(b => `<label class="chk" title="The target protected itself, so the move did nothing"><input type="checkbox" data-cmp="blocked" data-s="${a.s}" data-i="${a.i}" data-by="${b}"${t.blocked === b ? ' checked' : ''}> blocked by ${esc(formatName(b))}</label>`).join('')}</span>
+          ${t.immune && absorbOpts.length ? absorbHtml(st, a, t, absorbOpts) : ''}
+          ${blocked ? blockedHtml(st, c, a, t) : ''}
+          ${blockOpts.notes.map(n => `<div class="sm-fx"><small class="sm-dim">${esc(n)}</small></div>`).join('')}` : ''}
+        ${isOn && !fainted && !t.immune && !blocked && !c.missed && !(a.s === side && a.i === i) ? targetFxHtml(st, c, a, t) : ''}</div>`;
     }).join('');
-    const prompt = !sel ? '' : mode === 'field' ? `<div class="sm-dim">${esc(fieldMoveSummary(sel, side))} No target needed.</div>`
+    const prompt = !sel ? '' : mode === 'field' && !isFieldMove(sel) ? '<div class="sm-dim">It affects the user’s side or the whole field — no target needed.</div>'
+      : mode === 'field' ? `<div class="sm-dim">${esc(fieldMoveSummary(sel, side))} No target needed.</div>`
       : mode === 'self' ? `<div class="sm-dim">${heals ? 'It heals itself — enter the HP it has now.' : 'It only affects the user — nothing to enter.'}</div>`
       : mode === 'ally' ? `<div class="sm-dim">Aimed at an ally.</div>`
       : `<div class="sm-dim">${mode === 'spread' ? 'Hits several Pokémon — untick any it missed.' : 'On whom?'}${showHp ? ` Then enter ${side === 'foe' ? 'the HP your Pokémon has left' : 'the % the opponent has left'}.` : ' Known stat and status changes are applied automatically.'}</div>`;
@@ -944,7 +1250,9 @@
         ${side === 'mine' ? `<select data-cmp="move">${opt('', 'Choose a move…', !sel)}${moveOpts.map(s => opt(s, formatName(s), s === sel)).join('')}</select>`
           : `<input type="text" list="sim-moves" data-cmp="move-text" placeholder="Move name…" value="${sel ? esc(formatName(sel)) : ''}">${moveOpts.length ? `<div class="sm-chips">${moveOpts.slice(0, 8).map(s => `<button type="button" class="sm-chip${s === sel ? ' on' : ''}" data-act="pick-move" data-move="${esc(s)}">${esc(formatName(s))}</button>`).join('')}</div>` : ''}`}
       </div>
+      ${restrictNote}${breaksRule ? `<div class="sm-fx"><span class="sm-fxno">⚠ ${esc(formatName(sel))} isn’t normally possible right now — log it anyway if that’s what you saw.</span></div>` : ''}
       ${sel ? `${prompt}${rows ? `<div class="sm-targets">${rows}</div>` : ''}
+        ${selfFxHtml(st, c)}
         ${effNote ? `<div class="sm-effect">${effNote}</div>` : ''}
         <div class="sm-comp-opts">${isStatus ? '' : `<label class="chk"><input type="checkbox" data-cmp="crit"${c.crit ? ' checked' : ''}> Critical hit</label>`}<label class="chk"><input type="checkbox" data-cmp="missed"${c.missed ? ' checked' : ''}> ${isStatus ? 'Failed / missed' : 'Missed'}</label>
           ${hitOpts ? `<label>Hits <select data-cmp="hits">${hitOpts.map(n => opt(n, n, n === (c.hits || 0))).join('')}</select></label>` : ''}</div>
@@ -964,13 +1272,16 @@
   }
   /** Stat / status effects a move will apply automatically, for the composer and log. */
   function effectPreview(slug, side) {
-    const fx = MOVE_EFFECTS[slug]; if (!fx) return '';
-    const fmt = ch => Object.entries(ch).map(([k, v]) => `${STAT_LABELS[k]} ${v > 0 ? '+' : ''}${v}`).join(', ');
-    const parts = [];
-    if (fx.self) parts.push(`user: ${fmt(fx.self)}`);
-    if (fx.target) parts.push(`target: ${fmt(fx.target)}`);
-    if (fx.status) parts.push(`target is ${STATUS_OPTS.find(o => o[0] === fx.status)[1].toLowerCase()}`);
-    return `Applied automatically — ${parts.join('; ')}.`;
+    const f = SimMoves.get(slug), parts = [];
+    const certain = f.statChance >= 100 && !f.onKo;
+    if (f.stats.length && certain && f.statWho === 'self') parts.push(`user: ${SimMoves.changesLabel(f.stats)}`);
+    if (f.stats.length && certain && f.statWho === 'target') parts.push(`target: ${SimMoves.changesLabel(f.stats)}`);
+    if (f.ails.length === 1 && f.ailChance >= 100 && !f.conditional) { const L = SimMoves.STATUS_LABEL[f.ails[0]] || SimMoves.VOL_LABEL[f.ails[0]]; if (L) parts.push(`target is ${L.toLowerCase()}`); }
+    if (f.selfHp) parts.push(`user loses ${Math.round(f.selfHp.frac * 100)}% of its max HP`);
+    if (f.faints) parts.push('user faints');
+    if (f.cures) parts.push(f.cures.party ? 'cures its whole team' : 'cures a status');
+    if (f.restSelf) parts.push('user falls asleep and heals fully');
+    return parts.length ? `Applied automatically — ${parts.join('; ')}.` : '';
   }
 
   /** A collapsible section whose open/closed state survives re-renders. */
@@ -1052,14 +1363,36 @@
     const st = replay();
     // The user enters what's LEFT (what the game shows); the event stores the change, which is what the narrowing needs.
     const targets = c.targets.map(t => {
-      const r = { s: t.s, i: t.i, lost: null, fainted: !!t.fainted && !t.immune, immune: !!t.immune };
-      if (r.immune || r.fainted || t.left === '' || t.left == null) return r;
+      const r = { s: t.s, i: t.i, lost: null, fainted: !!t.fainted && !t.immune && !t.blocked, immune: !!t.immune };
+      if (r.immune && t.absorb) r.absorb = t.absorb;
+      if (t.blocked && !r.immune) r.blocked = t.blocked;
+      if (r.immune || r.blocked || r.fainted || t.left === '' || t.left == null) return r;
       const before = t.s === 'mine' ? st.mine[t.i].hp : st.foe[t.i].hpPct;
       r.lost = Math.round((before - Number(t.left)) * 10) / 10;
       return r;
     });
+    // what else happened to each target (status, flinch, stat drops) and to the attacker (contact abilities), as ticked
+    targets.forEach((r, k) => {
+      const t = c.targets[k];
+      if (t.fx && t.fx.length && !r.immune && !r.fainted && !r.blocked) r.fx = t.fx.slice();
+      if (t.react && t.react.length && !r.immune && !r.blocked) r.react = t.react.slice();
+    });
     const ev = { t: 'move', turn: st.turn, actor: { s: c.side, i: c.i }, move: c.move, crit: !!c.crit, missed: !!c.missed, hits: c.hits || 0, targets, snap: captureSnap(st, { s: c.side, i: c.i }, targets) };
-    pushEvent(ev); UI.composer = null; render();
+    if (c.selfFx && c.selfFx.length) ev.selfFx = c.selfFx.slice();
+    if (c.rampEnd && SimMoves.RAMPAGE.has(c.move)) ev.rampageEnd = true;
+    if (c.selfLeft !== '' && c.selfLeft != null) {
+      const before = c.side === 'mine' ? st.mine[c.i].hp : st.foe[c.i].hpPct;
+      ev.self = { lost: Math.round((before - Number(c.selfLeft)) * 10) / 10 };
+    }
+    pushEvent(ev);
+    // a contact ability that fired proves the opponent has it — lock it in
+    targets.forEach(r => (r.react || []).forEach(id => {
+      const ab = id.split(':')[1];
+      if (r.s === 'foe' && !st.foe[r.i].know.abilityKnown) pushEvent({ t: 'know', i: r.i, what: 'ability', value: ab, locked: true });
+    }));
+    // an absorbed move proves the ability too
+    targets.forEach(r => { if (r.absorb && r.s === 'foe' && !st.foe[r.i].know.abilityKnown) pushEvent({ t: 'know', i: r.i, what: 'ability', value: r.absorb, locked: true }); });
+    UI.composer = null; render();
   }
   /** "KO" button on a target row: select that target, mark it knocked out by this move, and log the action straight away. */
   function koTarget(s, i) {
@@ -1068,9 +1401,9 @@
     let t = c.targets.find(x => x.s === s && x.i === i);
     if (!t) { t = { s, i, left: '' }; c.targets = mode === 'single' ? [t] : c.targets.concat(t); }
     if (t.fainted) { t.fainted = false; render(); return; }   // second click undoes it
-    t.fainted = true; t.left = ''; t.immune = false;
+    t.fainted = true; t.left = ''; t.immune = false; t.blocked = null; t.absorb = null;
     // log right away unless another selected target still needs its HP entered (spread moves)
-    const pending = c.targets.some(x => x !== t && !x.fainted && !x.immune && (x.left === '' || x.left == null));
+    const pending = c.targets.some(x => x !== t && !x.fainted && !x.immune && !x.blocked && (x.left === '' || x.left == null));
     if (pending) { render(); return; }
     addAction();
   }
@@ -1082,7 +1415,7 @@
   /** Picks the targets a move implies: none for field/self moves, the single opponent if there's only one, everyone hit for spread moves. */
   function setMove(slug) {
     const c = UI.composer; if (!c) return;
-    c.move = slug || null; c.targets = [];
+    c.move = slug || null; c.targets = []; c.selfFx = []; c.selfLeft = ''; c.rampEnd = false;
     if (slug) {
       const st = replay(), mode = targetMode(slug), opp = c.side === 'mine' ? 'foe' : 'mine', ex = sim.extras.get(slug) || {};
       const opps = activeIdx(st, opp), allies = activeIdx(st, c.side).filter(k => k !== c.i), mk = (s, k) => ({ s, i: k, left: '' });
@@ -1202,10 +1535,29 @@
       render();
     } else if (k === 'immune') {
       const tg = c.targets.find(x => x.s === t.dataset.s && x.i === +t.dataset.i);
-      if (tg) { tg.immune = t.checked; if (t.checked) { tg.left = ''; tg.fainted = false; } }
+      if (tg) {
+        tg.immune = t.checked; tg.absorb = null;
+        if (t.checked) {
+          tg.left = ''; tg.fainted = false; tg.blocked = null; tg.fx = []; tg.react = [];
+          // one possible absorbing ability: pick it
+          const opts = absorbOptions(replay(), c, tg); if (opts.length === 1) tg.absorb = opts[0].ability;
+        }
+      }
       render();
-    } else if (k === 'left') { const tg = c.targets.find(x => x.s === t.dataset.s && x.i === +t.dataset.i); if (tg) tg.left = t.value; }
+    } else if (k === 'absorb') { const tg = c.targets.find(x => x.s === t.dataset.s && x.i === +t.dataset.i); if (tg) tg.absorb = t.value || null; render(); }
+    else if (k === 'blocked') {
+      const tg = c.targets.find(x => x.s === t.dataset.s && x.i === +t.dataset.i);
+      if (tg) { tg.blocked = t.checked ? t.dataset.by : null; if (t.checked) { tg.left = ''; tg.fainted = false; tg.immune = false; tg.absorb = null; tg.fx = []; tg.react = []; } }
+      render();
+    } else if (k === 'rampend') { c.rampEnd = t.checked; render(); }
+    else if (k === 'left') { const tg = c.targets.find(x => x.s === t.dataset.s && x.i === +t.dataset.i); if (tg) tg.left = t.value; }
     else if (k === 'faint') { const tg = c.targets.find(x => x.s === t.dataset.s && x.i === +t.dataset.i); if (tg) tg.fainted = t.checked; }
+    else if (k === 'fx' || k === 'react') {
+      const tg = c.targets.find(x => x.s === t.dataset.s && x.i === +t.dataset.i), key = k === 'fx' ? 'fx' : 'react';
+      if (tg) { const set = new Set(tg[key] || []); if (t.checked) set.add(t.dataset.fx); else set.delete(t.dataset.fx); tg[key] = [...set]; }
+      render();
+    } else if (k === 'selffx') { const set = new Set(c.selfFx || []); if (t.checked) set.add(t.dataset.fx); else set.delete(t.dataset.fx); c.selfFx = [...set]; render(); }
+    else if (k === 'selfleft') c.selfLeft = t.value;
     else if (k === 'crit') c.crit = t.checked;
     else if (k === 'missed') c.missed = t.checked;
     else if (k === 'hits') c.hits = +t.value;
@@ -1213,7 +1565,7 @@
   function onInput(e) {
     const t = e.target;
     if (t.matches('[data-picker="foe"]')) { openPicker(t); return; }
-    if (t.dataset.cmp === 'left') composerChange(t);
+    if (t.dataset.cmp === 'left' || t.dataset.cmp === 'selfleft') composerChange(t);
     if (t.dataset.cmp === 'move-text') { const slug = slugify(t.value); if (moveDetails.has(slug) && UI.composer && UI.composer.move !== slug) { setMove(slug); } }
   }
 

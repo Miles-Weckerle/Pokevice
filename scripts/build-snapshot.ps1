@@ -71,6 +71,34 @@ foreach ($m in $moveRows) {
 [void]$sb.AppendLine('},')
 Write-Host "Moves: $($moveRows.Count)"
 
+# ---------- move effects (secondary-effect chances, stat changes, ...) ----------
+# moveFx[slug] = [ailment, ailmentChance, flinchChance, statChance, [[stat, change], ...], healing, critStage, minTurns, maxTurns, category]
+# PokeAPI stores a chance of 0 for effects that always happen (status moves, 100% secondaries are stored as 100); the app reads 0 as "always".
+# Moves added after Gen 7 are missing from move_meta; sim-moves.js carries a hand-written patch for those.
+$ailmentName = @{}; foreach ($r in Read-Csv 'move_meta_ailments') { $ailmentName[[int]$r.id] = $r.identifier }
+$catName = @{}; foreach ($r in Read-Csv 'move_meta_categories') { $catName[[int]$r.id] = $r.identifier }
+$statName = @{}; foreach ($r in Read-Csv 'stats') { $statName[[int]$r.id] = $r.identifier }
+$statChanges = @{}
+foreach ($r in Read-Csv 'move_meta_stat_changes') {
+  $id = [int]$r.move_id; if (-not $statChanges.ContainsKey($id)) { $statChanges[$id] = New-Object System.Collections.ArrayList }
+  [void]$statChanges[$id].Add('[' + (Js $statName[[int]$r.stat_id]) + ',' + [int]$r.change + ']')
+}
+$fxLines = New-Object System.Collections.ArrayList
+foreach ($m in $moveRows) {
+  $id = [int]$m.id; $mt = $meta[$id]; if (-not $mt) { continue }
+  $ail = if ($mt.meta_ailment_id -ne '' -and [int]$mt.meta_ailment_id -gt 0) { $ailmentName[[int]$mt.meta_ailment_id] } else { '' }
+  $sc = if ($statChanges.ContainsKey($id)) { '[' + ($statChanges[$id] -join ',') + ']' } else { '[]' }
+  $flinch = if ($mt.flinch_chance -ne '') { [int]$mt.flinch_chance } else { 0 }
+  $heal = if ($mt.healing -ne '') { [int]$mt.healing } else { 0 }
+  $crit = if ($mt.crit_rate -ne '') { [int]$mt.crit_rate } else { 0 }
+  $aCh = if ($mt.ailment_chance -ne '') { [int]$mt.ailment_chance } else { 0 }
+  $sCh = if ($mt.stat_chance -ne '') { [int]$mt.stat_chance } else { 0 }
+  if (-not $ail -and $flinch -eq 0 -and $sc -eq '[]' -and $heal -eq 0 -and $crit -eq 0 -and $mt.min_turns -eq '') { continue }
+  [void]$fxLines.Add((Js $m.identifier) + ':[' + (Js $ail) + ',' + $aCh + ',' + $flinch + ',' + $sCh + ',' + $sc + ',' + $heal + ',' + $crit + ',' + (NumOrNull $mt.min_turns) + ',' + (NumOrNull $mt.max_turns) + ',' + (Js $catName[[int]$mt.meta_category_id]) + ']')
+}
+[void]$sb.AppendLine('moveFx: {' + "`n" + ($fxLines -join ",`n") + "`n" + '},')
+Write-Host "Move effects: $($fxLines.Count)"
+
 # ---------- abilities ----------
 $abilityText = @{}
 foreach ($r in Read-Csv 'ability_prose') { if ($r.local_language_id -eq '9') { $abilityText[[int]$r.ability_id] = $r.short_effect } }
