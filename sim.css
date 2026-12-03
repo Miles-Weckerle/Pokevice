@@ -232,3 +232,4 @@
 /* absorb / protect / lock extras */
 .sm-absorb { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 .sm-absorb select { font-size: 12px; padding: 2px 4px; }
+.sm-cant { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 4px 0; font-size: 12px; }

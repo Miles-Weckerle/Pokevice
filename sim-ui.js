@@ -207,7 +207,7 @@
 
   // ---------- battle state: replay of the log ----------
   // Per-Pokémon state that only lasts while it stays in: volatile conditions (+ their turns left / the move they point at), the last move used, Protect, rampage and Choice locks.
-  const volReset = () => ({ vol: [], volT: {}, volD: {}, last: null, prot: null, protStreak: 0, protUsed: false, lock: null, choice: null });
+  const volReset = () => ({ vol: [], volT: {}, volD: {}, last: null, prot: null, protStreak: 0, protUsed: false, lock: null, choice: null, sTurns: 0, sFor: '', confN: 0 });
   function newMine(i) { const slot = S.myTeam[i]; const m = mineEngine(i, null, null); return Object.assign({ hp: m.stats.hp, status: '', boosts: emptyBoosts(), mega: null, active: S.leadsMine.includes(i), fainted: false }, volReset()); }
   function newFoe() { return Object.assign({ hpPct: 100, status: '', boosts: emptyBoosts(), mega: null, active: false, fainted: false, revealed: [], know: { item: null, itemKnown: false, ability: null, abilityKnown: false } }, volReset()); }
   const abilityOfActive = (st, side, i) => (side === 'mine' ? mineSpec(i, st.mine[i], null).ability : foeAssumedAbility(i, st.foe[i]));
@@ -237,7 +237,7 @@
   const bump = (p, changes) => { if (p) for (const [k, v] of Object.entries(changes)) p.boosts[k] = clamp((p.boosts[k] || 0) + v, -6, 6); };
   const addVol = (p, code) => {
     if (!p.vol) p.vol = []; if (!p.volT) p.volT = {}; if (!p.volD) p.volD = {};
-    if (!p.vol.includes(code)) p.vol.push(code);
+    if (!p.vol.includes(code)) { p.vol.push(code); if (code === 'conf') p.confN = 0; }
     if (SimMoves.VOL_TURNS[code]) p.volT[code] = SimMoves.VOL_TURNS[code];
     if ((code === 'encore' || code === 'disable') && p.last) p.volD[code] = p.last;   // the move it points at
   };
@@ -433,7 +433,7 @@
     // cures that aren't aimed at a target
     if (f.cures && f.cures.self && f.cures.self.includes(actor.status)) actor.status = '';
     if (f.cures && f.cures.party) (me === 'mine' ? st.mine : st.foe).forEach(p => { p.status = ''; });
-    if (f.restSelf) { actor.status = 'slp'; if (me === 'mine') actor.hp = maxHpOf(ev.actor.i, st); else actor.hpPct = 100; }
+    if (f.restSelf) { actor.status = 'slp'; actor.restSleep = true; actor.sTurns = 0; actor.sFor = 'slp'; if (me === 'mine') actor.hp = maxHpOf(ev.actor.i, st); else actor.hpPct = 100; }
     // paying HP to use the move (Belly Drum, Substitute, Mind Blown, ...) and moves that make the user faint
     const cost = userGaveHp ? null : SimMoves.selfCost(slug, aFacts());
     if (cost) lose(me, ev.actor.i, fracAmount(me, ev.actor.i, cost.frac, cost.round));
@@ -491,7 +491,7 @@
     return notes;
   }
   function initialState() {
-    const st = { turn: 1, moved: new Set(), resNotes: new Map(), field: { weather: '', terrain: '', trickRoom: false, gravity: false, magicRoom: false, wonderRoom: false }, side: { mine: { conds: emptyConds() }, foe: { conds: emptyConds() } }, mine: [], foe: [], timers: {}, guard: { mine: {}, foe: {} } };
+    const st = { turn: 1, moved: new Set(), resNotes: new Map(), field: { weather: '', terrain: '', trickRoom: false, gravity: false, magicRoom: false, wonderRoom: false }, side: { mine: { conds: emptyConds() }, foe: { conds: emptyConds() } }, mine: [], foe: [], timers: {}, guard: { mine: {}, foe: {} }, talk: new Set() };
     S.myTeam.forEach((_, i) => st.mine.push(newMine(i)));
     S.foe.forEach((f, i) => { const fs = newFoe(); fs.active = S.leadsFoe.includes(i); st.foe.push(fs); });
     S.leadsMine.forEach(i => autoField(st, 'mine', i));
@@ -506,7 +506,7 @@
     switch (ev.t) {
       case 'turn': {
         if (S.autoResidual !== false) { const notes = applyResiduals(st); if (notes.length) st.resNotes.set(ev, notes); }
-        endOfTurnUpkeep(st);
+        endOfTurnUpkeep(st); st.talk.clear();
         st.turn++; st.moved.clear(); tickTimers(st); break;
       }
       case 'move': {
@@ -524,15 +524,37 @@
           if (ev.actor.s === 'mine') a.hp = clamp(Math.round(a.hp - ev.self.lost), 0, maxHpOf(ev.actor.i, st)); else a.hpPct = clamp(Math.round((a.hpPct - ev.self.lost) * 10) / 10, 0, 100);
           if (ev.actor.s === 'mine' ? a.hp <= 0 : a.hpPct <= 0) { a.fainted = true; a.active = false; }
         }
+        // a Pokémon that gets to use a move has thawed / woken up (Snore and Sleep Talk work while asleep); confusion counts every attempt
+        {
+          const act = part(ev.actor.s, ev.actor.i), key = `${ev.actor.s}:${ev.actor.i}`;
+          if (ev.move === 'sleep-talk') st.talk.add(key);
+          if (act.status === 'frz') { act.status = ''; }
+          else if (act.status === 'slp' && !SimMoves.SLEEP_USABLE.has(ev.move) && !st.talk.has(key)) { act.status = ''; act.restSleep = false; }
+          if ((act.vol || []).includes('conf')) act.confN = (act.confN || 0) + 1;
+        }
         if (!ev.missed) applyMoveEffects(st, ev);
         recordMoveUse(st, ev);
         st.moved.add(`${ev.actor.s}:${ev.actor.i}`);
         break;
       }
+      case 'cant': {
+        // it couldn't act (asleep, frozen, fully paralyzed, flinched, hurt itself in confusion), or a condition ended without it moving
+        const p = part(ev.side, ev.i); if (!p) break;
+        const key = `${ev.side}:${ev.i}`;
+        if (ev.why === 'slp' || ev.why === 'frz') p.sTurns = (p.sTurns || 0) + 1;
+        if (ev.why === 'conf') {
+          p.confN = (p.confN || 0) + 1;
+          if (ev.lost != null) { if (ev.side === 'mine') p.hp = clamp(Math.round(p.hp - ev.lost), 0, maxHpOf(ev.i, st)); else p.hpPct = clamp(Math.round((p.hpPct - ev.lost) * 10) / 10, 0, 100); if (ev.side === 'mine' ? p.hp <= 0 : p.hpPct <= 0) { p.fainted = true; p.active = false; } }
+        }
+        if (ev.why === 'snap') { p.vol = (p.vol || []).filter(v => v !== 'conf'); p.confN = 0; }
+        else if (ev.why === 'wake' || ev.why === 'thaw') { p.status = ''; p.restSleep = false; p.sTurns = 0; p.sFor = ''; }
+        else st.moved.add(key);
+        break;
+      }
       case 'set': {
         const p = ev.side ? part(ev.side, ev.i) : null;
         if (ev.what === 'hp') { if (ev.side === 'mine') { p.hp = clamp(ev.value, 0, maxHpOf(ev.i, st)); } else p.hpPct = clamp(ev.value, 0, 100); p.fainted = (ev.side === 'mine' ? p.hp : p.hpPct) <= 0; if (p.fainted) p.active = false; }
-        else if (ev.what === 'status') p.status = ev.value;
+        else if (ev.what === 'status') { p.status = ev.value; p.restSleep = false; p.sTurns = 0; p.sFor = ''; }
         else if (ev.what === 'boost') p.boosts[ev.key] = clamp(ev.value, -6, 6);
         else if (ev.what === 'mega') {
           const before = p.active ? abilityOfActive(st, ev.side, ev.i) : null;
@@ -555,6 +577,14 @@
         break;
       }
       default: break;
+    }
+    syncStatus(st);
+  }
+  /** A status that just changed starts counting its turns from zero; Rest's two-turn sleep ends with the sleep. */
+  function syncStatus(st) {
+    for (const p of st.mine.concat(st.foe)) {
+      if ((p._st || '') !== (p.status || '')) { p._st = p.status || ''; p.sTurns = 0; }
+      if (!p.status) p.restSleep = false;
     }
   }
   function replay() {
@@ -807,14 +837,20 @@
   function stagesHtml(side, i, boosts) {
     return BOOST_KEYS.map(k => { const v = boosts[k] || 0; return v ? `<span class="sm-stage ${v > 0 ? 'up' : 'down'}">${STAT_LABELS[k]} ${v > 0 ? '+' : ''}${v}</span>` : ''; }).join('');
   }
-  const statusChip = s => (s ? `<span class="sm-stage down">${esc(STATUS_OPTS.find(o => o[0] === s)[1])}</span>` : '');
+  /** Status badge; sleep / freeze / paralysis also show what to expect on its next move (Champions and mainline differ). */
+  function statusChip(s, p) {
+    if (!s) return '';
+    const od = p ? SimMoves.statusOdds(s, p.sTurns, p.restSleep) : null;
+    return `<span class="sm-stage down"${od ? ` title="${esc(od.title)}"` : ''}>${esc(STATUS_OPTS.find(o => o[0] === s)[1])}${od ? ` · ${esc(od.label)}` : ''}</span>`;
+  }
   /** Badges for volatile conditions (with turns left / the move they point at), Protect, rampage and Choice locks. */
   function volChips(p, F) {
     const out = (p.vol || []).map(k => {
-      let t = SimMoves.VOL_LABEL[k] || k;
+      let t = SimMoves.VOL_LABEL[k] || k, title = '';
       if (p.volD && p.volD[k]) t += `: ${formatName(p.volD[k])}`;
       if (p.volT && p.volT[k]) t += ` · ${p.volT[k]} left`;
-      return `<span class="sm-stage down">${esc(t)}</span>`;
+      if (k === 'conf') { const od = SimMoves.statusOdds('conf', p.confN); if (od) { t += ` · ${od.label}`; title = od.title; } }
+      return `<span class="sm-stage down"${title ? ` title="${esc(title)}"` : ''}>${esc(t)}</span>`;
     });
     if (p.prot) out.push(`<span class="sm-stage up" title="Moves aimed at it this turn are blocked unless they get through protection">${esc(formatName(p.prot))}</span>`);
     if (p.lock) out.push(`<span class="sm-stage down" title="Locked in for 2–3 turns, then it becomes confused">Locked: ${esc(formatName(p.lock.move))} · turn ${p.lock.n} of 2–3</span>`);
@@ -868,7 +904,7 @@
         <div><b>${esc(slot.nickname || monDisplayName(mon))}</b><div class="sm-types">${mon.types.map(tbadge).join('')}</div>
         <div class="sm-dim">${esc(formatName(m.ability || '—'))} · ${esc(slot.item ? formatName(slot.item) : 'no item')}</div></div></div>
       <div class="sm-hp"><div class="hp-track"><div class="hp-fill ${pct <= 20 ? 'low' : pct <= 50 ? 'mid' : 'ok'}" style="width:${pct}%"></div></div><span>${ms.hp} / ${m.stats.hp} HP (${Math.round(pct)}%)</span></div>
-      <div class="sm-stagerow">${stagesHtml('mine', i, ms.boosts)}${statusChip(ms.status)}${volChips(ms, factsOf(st, 'mine', i))}${ms.mega ? '<span class="sm-stage up">Mega Evolved</span>' : ''}<span class="sm-dim">Spe ${m.speedFinal}</span></div>
+      <div class="sm-stagerow">${stagesHtml('mine', i, ms.boosts)}${statusChip(ms.status, ms)}${volChips(ms, factsOf(st, 'mine', i))}${ms.mega ? '<span class="sm-stage up">Mega Evolved</span>' : ''}<span class="sm-dim">Spe ${m.speedFinal}</span></div>
       <div class="sm-moves"><div class="sm-dim">Your moves — damage to each opposing Pokémon <small>(likely · range across possible bulk)</small></div>${moveRows || '<div class="sm-dim">No moves on this set.</div>'}</div>
       ${megaBoxes}
       <button type="button" class="sm-linkbtn" data-act="edit" data-side="mine" data-i="${i}">${editing ? 'Close overrides' : 'Override…'}</button>${editing ? overrideHtml('mine', i, st, stone) : ''}</div>`;
@@ -947,7 +983,7 @@
         <div><b>${esc(monDisplayName(mon))}</b><div class="sm-types">${mon.types.map(tbadge).join('')}</div>
         <div class="sm-dim">${ab ? esc(formatName(ab)) + (abLocked ? ' (locked)' : abOdds.length > 1 ? (abNarrowed ? ' (narrowed)' : ' (likely)') : '') : 'ability unknown'}</div></div></div>
       <div class="sm-hp"><div class="hp-track"><div class="hp-fill ${fs.hpPct <= 20 ? 'low' : fs.hpPct <= 50 ? 'mid' : 'ok'}" style="width:${fs.hpPct}%"></div></div><span>${fmtPct(fs.hpPct)}% HP</span></div>
-      <div class="sm-stagerow">${stagesHtml('foe', j, fs.boosts)}${statusChip(fs.status)}${volChips(fs, factsOf(st, 'foe', j))}${fs.mega ? '<span class="sm-stage up">Mega Evolved</span>' : ''}</div>
+      <div class="sm-stagerow">${stagesHtml('foe', j, fs.boosts)}${statusChip(fs.status, fs)}${volChips(fs, factsOf(st, 'foe', j))}${fs.mega ? '<span class="sm-stage up">Mega Evolved</span>' : ''}</div>
       <div class="sm-selrow">${abSelect}${itemSelect}</div>
       ${revealed ? `<div class="sm-seen"><span class="sm-dim">Seen</span> ${revealed}</div>` : ''}
       <div class="sm-moves"><div class="sm-dim">What they threaten <small>(likely · max-investment)</small></div>${threats}</div>
@@ -1061,6 +1097,10 @@
       if (ev.self && ev.self.lost != null) eff.push(`user ${ev.self.lost < 0 ? 'healed' : 'lost'} ${Math.abs(ev.self.lost)}${ev.actor.s === 'mine' ? ' HP' : '%'}`);
       return `<b>${esc(who(ev.actor.s, ev.actor.i))}</b> used ${esc(formatName(ev.move))}${ev.crit ? ' (crit)' : ''}${ev.missed ? ' — missed' : ''}${tr ? ' → ' + esc(tr) : ''}${note ? ` <span class="sm-dim">· ${esc(note)}</span>` : ''}${eff.length ? ` <span class="sm-fxlog">· ${esc(eff.join('; '))}</span>` : ''}`;
     }
+    if (ev.t === 'cant') {
+      const why = { slp: 'is fast asleep', frz: 'is frozen solid', par: 'is fully paralyzed', flinch: 'flinched', conf: 'hurt itself in its confusion', snap: 'snapped out of its confusion' }[ev.why] || ev.why;
+      return `<b>${esc(who(ev.side, ev.i))}</b> ${why}${ev.lost != null ? ` <span class="sm-dim">· lost ${Math.abs(ev.lost)}${ev.side === 'mine' ? ' HP' : '%'}</span>` : ''}`;
+    }
     if (ev.t === 'switch') return `${esc(who(ev.side, ev.out))} → ${esc(who(ev.side, ev.in))} switched in`;
     if (ev.t === 'turn') return `<i>Turn ${ev.n} begins</i>`;
     if (ev.t === 'set' && ev.what === 'mega') {
@@ -1128,6 +1168,7 @@
     const A = factsOf(st, c.side, c.i), T = factsOf(st, a.s, a.i), env = fxEnv(st, c.side, a.s, c.move, c.crit);
     env.targetMoved = st.moved.has(`${a.s}:${a.i}`);
     const plan = SimMoves.targetPlan(c.move, A, T, env), out = [];
+    if (SimMoves.targetNeeds(c.move) === 'slp' && T.status !== 'slp') plan.notes.push(`${formatName(c.move)} only works on a sleeping target.`);
     const at = `data-cmp="fx" data-s="${a.s}" data-i="${a.i}"`;
     plan.items.forEach(it => {
       if (it.blocked) out.push(`<span class="sm-fxno" title="${esc(it.blocked)}">${esc(it.label)} ✕ <small>${esc(it.blocked)}</small></span>`);
@@ -1200,6 +1241,13 @@
     const allowed = s => !(R.only && s !== R.only) && !R.ban[s] && !(R.noStatus && isStatusMove(s));
     if (side === 'mine') { moveOpts = (S.myTeam[i].moves || []).filter(Boolean); const ok = moveOpts.filter(allowed); if (ok.length) moveOpts = ok; }
     else { const pri = foePri(i, st.foe[i]); moveOpts = [...new Set([...(R.only ? [R.only] : []), ...st.foe[i].revealed, ...(pri ? pri.moves.slice().sort((a, b) => b.p - a.p).map(m => m.slug) : [])])].filter(s => moveDetails.has(s) && allowed(s)); }
+    // things that stop it acting this turn: quick buttons that log "couldn't move"
+    const ap = side === 'mine' ? st.mine[i] : st.foe[i], cant = [];
+    if (ap.status === 'slp') cant.push(['slp', 'Still asleep']); if (ap.status === 'frz') cant.push(['frz', 'Still frozen']); if (ap.status === 'par') cant.push(['par', 'Fully paralyzed']);
+    cant.push(['flinch', 'Flinched']);
+    if ((ap.vol || []).includes('conf')) cant.push(['conf', 'Hurt itself in confusion'], ['snap', 'Snapped out of confusion']);
+    const cantHtml = `<div class="sm-cant"><span class="sm-dim">Couldn’t move:</span> ${cant.map(([w, l]) => `<button type="button" class="sm-chip" data-act="cant" data-why="${w}">${l}</button>`).join('')}</div>`;
+    const userNote = c.move ? SimMoves.userBlock(c.move, factsOf(st, side, i)) : null;
     const restrictNote = R.why.length ? `<div class="sm-fx"><span class="sm-fxno">${R.why.map(esc).join(' · ')}</span></div>` : '';
     const breaksRule = !!c.move && !allowed(c.move);
     const dl = side === 'foe' ? `<datalist id="sim-moves">${Array.from(actorMon.allMoveNames).filter(s => moveDetails.has(s)).map(s => `<option value="${esc(formatName(s))}">`).join('')}</datalist>` : '';
@@ -1250,7 +1298,7 @@
         ${side === 'mine' ? `<select data-cmp="move">${opt('', 'Choose a move…', !sel)}${moveOpts.map(s => opt(s, formatName(s), s === sel)).join('')}</select>`
           : `<input type="text" list="sim-moves" data-cmp="move-text" placeholder="Move name…" value="${sel ? esc(formatName(sel)) : ''}">${moveOpts.length ? `<div class="sm-chips">${moveOpts.slice(0, 8).map(s => `<button type="button" class="sm-chip${s === sel ? ' on' : ''}" data-act="pick-move" data-move="${esc(s)}">${esc(formatName(s))}</button>`).join('')}</div>` : ''}`}
       </div>
-      ${restrictNote}${breaksRule ? `<div class="sm-fx"><span class="sm-fxno">⚠ ${esc(formatName(sel))} isn’t normally possible right now — log it anyway if that’s what you saw.</span></div>` : ''}
+      ${cantHtml}${restrictNote}${userNote ? `<div class="sm-fx"><span class="sm-fxno">⚠ ${esc(formatName(sel))} ${esc(userNote)}</span></div>` : ''}${breaksRule ?`<div class="sm-fx"><span class="sm-fxno">⚠ ${esc(formatName(sel))} isn’t normally possible right now — log it anyway if that’s what you saw.</span></div>` : ''}
       ${sel ? `${prompt}${rows ? `<div class="sm-targets">${rows}</div>` : ''}
         ${selfFxHtml(st, c)}
         ${effNote ? `<div class="sm-effect">${effNote}</div>` : ''}
@@ -1446,6 +1494,17 @@
     const d = a.dataset, i = d.i != null ? +d.i : null, j = d.j != null ? +d.j : null;
     switch (d.act) {
       case 'phase': S.phase = d.phase; UI.composer = null; save(); render(); break;
+      case 'cant': {
+        // "couldn't move": asleep / frozen / fully paralyzed / flinched / hurt itself in confusion, or snapped out of confusion
+        const c = UI.composer; if (!c) break;
+        const st = replay(), ev = { t: 'cant', turn: st.turn, side: c.side, i: c.i, why: d.why };
+        if (d.why === 'conf') {
+          const ans = prompt(`HP left after it hurt itself${c.side === 'foe' ? ' (as a %)' : ''}? Leave blank to skip.`, '');
+          if (ans === null) break;
+          if (ans.trim() !== '' && !isNaN(Number(ans))) { const before = c.side === 'mine' ? st.mine[c.i].hp : st.foe[c.i].hpPct; ev.lost = Math.round((before - Number(ans)) * 10) / 10; }
+        }
+        pushEvent(ev); UI.composer = null; render(); break;
+      }
       case 'format': S.format = d.format; UI.matrix = null; S.leadsMine = S.leadsMine.slice(0, nActive()); S.leadsFoe = S.leadsFoe.slice(0, nActive()); save(); render(); break;
       case 'retry': applyGame(S.game, true); break;
       case 'new': if (confirm('Start a new battle? This clears the current teams and log.')) { const g = S.game, f = S.format; S = defaultState(); S.game = g; S.format = f; UI.composer = null; UI.matrix = null; UI.inferCache = null; save(); render(); } break;

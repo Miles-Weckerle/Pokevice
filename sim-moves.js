@@ -443,7 +443,44 @@
     return r;
   }
 
-  window.SimMoves = { get, hasSecondary, thawsUser, thawsTarget, statusBlock, statChanges, targetPlan, selfPlan, onHit, reactivePlan, attackerHpCosts, selfCost, selfHpReasons, hasContact,
+  // ---------- how long sleep / freeze / confusion last, and how often paralysis stops a move ----------
+  // Chance, at the Nth action attempt (1-based; the last entry repeats), that the condition ends. Mainline Gen 9: sleep is 1–3 turns of inaction,
+  // freeze thaws 20 % a turn, confusion lasts 1–4 attempts with a 1/3 self-hit, full paralysis is 25 %.
+  // Champions (guide sites, unconfirmed): sleep 1–2 turns, freeze 25 % with a sure thaw on the 3rd attempt, full paralysis 12.5 %. Confusion odds are unconfirmed, so mainline's are used.
+  const ODDS = {
+    mainline: { slp: [0, 1 / 3, 1 / 2, 1], frz: [0.2], par: 0.25, conf: [0, 1 / 4, 1 / 3, 1 / 2, 1], selfHit: 1 / 3 },
+    champions: { slp: [0, 1 / 3, 1], frz: [0.25, 0.25, 1], par: 0.125, conf: [0, 1 / 4, 1 / 3, 1 / 2, 1], selfHit: 1 / 3 },
+  };
+  const REST_WAKE = [0, 0, 1];   // Rest: exactly two turns asleep
+  const pct = x => `${Math.round(x * 1000) / 10}%`;
+  /** What to expect from a status on the Pokémon's next action. tries = action attempts already lost to it (sleep / freeze) or spent confused. Returns { chance (it ends), stuck (can't act), hit (self-hit), label, title } or null. */
+  function statusOdds(code, tries, rest) {
+    const o = ODDS[ruleset] || ODDS.mainline, n = tries || 0;
+    const at = (tbl, k) => tbl[Math.min(k, tbl.length - 1)];
+    if (code === 'slp') {
+      const w = at(rest ? REST_WAKE : o.slp, n);
+      return { chance: w, stuck: 1 - w, label: w >= 1 ? 'wakes next turn' : w === 0 ? 'stays asleep' : `wakes ${pct(w)}`, title: `Asleep for ${n} turn${n === 1 ? '' : 's'} so far. Chance it wakes up when it next tries to move: ${pct(w)}${rest ? ' (Rest: exactly 2 turns)' : ''}.` };
+    }
+    if (code === 'frz') {
+      const w = at(o.frz, n);
+      return { chance: w, stuck: 1 - w, label: w >= 1 ? 'thaws next turn' : `thaws ${pct(w)}`, title: `Frozen for ${n} turn${n === 1 ? '' : 's'} so far. Chance it thaws when it next tries to move: ${pct(w)}.` };
+    }
+    if (code === 'par') return { chance: 0, stuck: o.par, label: `can’t move ${pct(o.par)}`, title: `Chance a paralyzed Pokémon is fully paralyzed on a turn: ${pct(o.par)}.` };
+    if (code === 'conf') {
+      const w = at(o.conf, n), hit = (1 - w) * o.selfHit;
+      return { chance: w, hit, stuck: hit, label: w >= 1 ? 'snaps out next turn' : `snaps out ${pct(w)} · self-hit ${pct(hit)}`, title: `Confused for ${n} attempt${n === 1 ? '' : 's'}. Next attempt: it snaps out ${pct(w)}, hits itself ${pct(hit)}.` };
+    }
+    return null;
+  }
+  const NEEDS_USER_ASLEEP = new Set(['snore', 'sleep-talk']);
+  const NEEDS_TARGET_ASLEEP = new Set(['dream-eater']);
+  /** Why the user can't use this move right now (it only works under a condition), or null. F = user facts. */
+  const userBlock = (slug, F) => (NEEDS_USER_ASLEEP.has(slug) && F && F.status !== 'slp' ? 'only works while the user is asleep' : null);
+  /** Condition the target must be in for the move to do anything ('slp'), or null. */
+  const targetNeeds = slug => (NEEDS_TARGET_ASLEEP.has(slug) ? 'slp' : null);
+  const SLEEP_USABLE = NEEDS_USER_ASLEEP;   // moves a sleeping Pokémon can still use
+
+  window.SimMoves = { statusOdds, userBlock, targetNeeds, SLEEP_USABLE, get, hasSecondary, thawsUser, thawsTarget, statusBlock, statChanges, targetPlan, selfPlan, onHit, reactivePlan, attackerHpCosts, selfCost, selfHpReasons, hasContact,
     absorbers, absorbEffect, ABSORB, isProtect, isSideGuard, protectCheck, protectPunish, protectChance, guardBlocks, PROTECT, SIDE_GUARD, RAMPAGE, restrictions, isChoice, setRuleset, VOL_TURNS,
     changesLabel, stageLabel, STATUS_LABEL, VOL_LABEL, MAJOR, PATCH, CONTACT_CHANCE };
 })();

@@ -47,7 +47,7 @@ Counts are Champions-learnable moves. "Effort" is rough.
 | 3 | ✅ **Multi-turn locks** (shipped) | Outrage / Thrash / Petal Dance / Raging Fury, Choice Band / Specs / Scarf and Gorilla Tactics, Encore, Taunt, Disable, Torment | Rampage: locked badge, the move picker shows only that move, auto-confusion after the 3rd turn or when you tick "Rampage ended". Choice: locked only when the holder's item is known. Encore (3 turns), Taunt (3), Disable (4), Torment (until switch), Heal Block / Embargo (5), Yawn (sleep after the next turn) get badges with turns left and restrict the move list. A move that breaks a restriction shows a warning but can still be logged. **Not done:** Imprison | Done |
 | 4 | **Two-turn & recharge moves** | Fly, Dig, Dive, Phantom Force, Solar Beam/Blade, Meteor Beam, Sky Attack (16) · Hyper Beam, Giga Impact, Blast Burn, Hydro Cannon, Frenzy Plant, Rock Wrecker, Meteor Assault (7) | "Charging" / "must recharge" state: skip next turn's action, semi-invulnerable targets can't be hit | Medium |
 | 5 | **Residual volatile damage** | Leech Seed (1/8 + heal the seeder), bound moves (1/8; Binding Band 1/6), Salt Cure, Curse (Ghost), Nightmare, Perish Song counter, Yawn → sleep next turn, Aqua Ring, Ingrain, Future Sight / Doom Desire, Wish | Extend the end-of-turn damage pass (it already does poison / burn / sand / Leftovers…) and add timers | Medium |
-| 6 | **In-turn status mechanics** | Sleep length (1–3 turns), Rest (2), freeze thaw (20% a turn), confusion (1–4 turns, self-hit), full paralysis (25%), a sleeping / frozen / flinched Pokémon doesn't move | Turn counters on the card + "couldn't move" quick-log; Sleep/Snore/Sleep Talk/Dream Eater/Nightmare only on sleepers | Medium |
+| 6 | ✅ **In-turn status mechanics** (shipped) | Sleep (Champions 1–2 turns, mainline 1–3, Rest exactly 2), freeze thaw (25 % + sure on the 3rd attempt / 20 %), full paralysis (12.5 % / 25 %), confusion (snaps out after 1–4 attempts, 1/3 self-hit), Snore / Sleep Talk / Dream Eater only around sleepers | Status badges show the odds for its next move; "Couldn't move" quick buttons (still asleep, still frozen, fully paralyzed, flinched, hurt itself in confusion, snapped out) count the turns; a sleeping / frozen Pokémon that uses a move has woken / thawed; Snore, Sleep Talk and Dream Eater warn when their condition isn't met. **Not done:** Early Bird, Sleep Talk's called move, Hydration / Shed Skin / Natural Cure cures | Done |
 | 7 | **Switch moves & switch-out abilities** | U-turn, Volt Switch, Flip-Turn, Parting Shot, Baton Pass (passes boosts), Dragon Tail / Circle Throw / Whirlwind / Roar, Eject Button / Pack / Red Card; Regenerator, Natural Cure, Zero to Hero | "Switches out" prompt after the move; heal 1/3 / cure on switch-out; Baton Pass carries stages | Medium |
 | 8 | **Items consumed / moved** | Knock Off, Thief, Covet, Trick, Switcheroo, Fling, Bug Bite, Pluck, Incinerate, Poltergeist; berries (Sitrus ≤50%, Lum, Chesto…), Focus Sash / Sturdy, Weakness Policy, Air Balloon, Booster Energy, White/Mental Herb | Update the foe's known item (set to "used / removed") and apply the trigger (Sitrus heal, Lum cure…) | Medium |
 | 9 | **Ability-change moves** | Skill Swap, Worry Seed, Simple Beam, Gastro Acid, Entrainment, Role Play; Mummy, Wandering Spirit, Lingering Aroma on contact; Trace, Imposter on switch-in | An "ability changed to X" event that overrides the locked ability | Small–medium |
@@ -65,10 +65,10 @@ Counts are Champions-learnable moves. "Effort" is rough.
 
   | Rule | Mainline | Champions | In the sim |
   |---|---|---|---|
-  | Sleep | 1–3 turns | 1–2 turns of inaction (about 1/3 chance to wake on the 2nd turn, certain on the 3rd) | not simulated yet (backlog 6) |
-  | Freeze thaw | 20 % a turn | 25 % a turn, certain on the 3rd turn | not simulated yet (backlog 6) |
-  | Full paralysis | 25 % | 12.5 % | not simulated yet (backlog 6) |
-  | Confusion | 33 % self-hit, 1–4 turns | sources disagree | not simulated yet |
+  | Sleep | 1–3 turns | 1–2 turns of inaction (about 1/3 chance to wake on the 2nd turn, certain on the 3rd) | ✅ odds shown on the status badge |
+  | Freeze thaw | 20 % a turn | 25 % a turn, certain on the 3rd turn | ✅ odds shown on the status badge |
+  | Full paralysis | 25 % | 12.5 % | ✅ odds shown on the status badge |
+  | Confusion | 33 % self-hit, 1–4 turns | sources disagree | ✅ mainline odds used for both (unconfirmed) |
   | Moonblast SpA drop | 30 % | 10 % | ✅ applied in Champions mode |
   | Iron Head flinch | 30 % | 20 % | ✅ applied in Champions mode |
   | Dire Claw status | 50 % | 30 % | ✅ applied in Champions mode |
