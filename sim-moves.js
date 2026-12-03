@@ -9,14 +9,14 @@
   'use strict';
 
   const STATUS_LABEL = { par: 'Paralyzed', slp: 'Asleep', frz: 'Frozen', brn: 'Burned', psn: 'Poisoned', tox: 'Badly poisoned' };
-  const VOL_LABEL = { conf: 'Confused', seed: 'Leech Seed', trap: 'Trapped', taunt: 'Taunted', encore: 'Encored', disable: 'Disabled', torment: 'Tormented', 'heal-block': 'Heal Block', embargo: 'Embargo', yawn: 'Drowsy', nightmare: 'Nightmare', flashfire: 'Flash Fire boost' };
+  const VOL_LABEL = { conf: 'Confused', seed: 'Leech Seed', trap: 'Trapped', taunt: 'Taunted', encore: 'Encored', disable: 'Disabled', torment: 'Tormented', 'heal-block': 'Heal Block', embargo: 'Embargo', yawn: 'Drowsy', nightmare: 'Nightmare', flashfire: 'Flash Fire boost', saltcure: 'Salt Cure', curse: 'Cursed', perish: 'Perish Song', 'aqua-ring': 'Aqua Ring', ingrain: 'Ingrained', sub: 'Substitute', dbond: 'Destiny Bond' };
   const MAJOR = new Set(['par', 'slp', 'frz', 'brn', 'psn', 'tox']);
   const AIL_CODE = { paralysis: 'par', sleep: 'slp', freeze: 'frz', burn: 'brn', poison: 'psn', confusion: 'conf', 'leech-seed': 'seed', trap: 'trap',
     disable: 'disable', torment: 'torment', 'heal-block': 'heal-block', embargo: 'embargo', yawn: 'yawn', nightmare: 'nightmare' };
   // turns a volatile condition lasts (counted down at the end of each turn); Torment, Nightmare, Leech Seed and the like last until the Pokémon switches out
-  const VOL_TURNS = { taunt: 3, encore: 3, disable: 4, 'heal-block': 5, embargo: 5, yawn: 2 };
+  const VOL_TURNS = { taunt: 3, encore: 3, disable: 4, 'heal-block': 5, embargo: 5, yawn: 2, trap: 5, perish: 4 };
   const TOXIC_MOVES = new Set(['toxic', 'poison-fang', 'malignant-chain']);
-  const STAT_SHORT = { attack: 'Atk', defense: 'Def', 'special-attack': 'SpA', 'special-defense': 'SpD', speed: 'Spe' };
+  const STAT_SHORT = { attack: 'Atk', defense: 'Def', 'special-attack': 'SpA', 'special-defense': 'SpD', speed: 'Spe', accuracy: 'Acc', evasion: 'Eva' };
   const TRACKED = new Set(Object.keys(STAT_SHORT));
   const SELF_TARGETS = new Set(['user', 'users-field', 'user-and-allies', 'all-allies', 'user-or-ally']);
   const IGNORES_ABILITY = new Set(['mold-breaker', 'teravolt', 'turboblaze']);
@@ -85,7 +85,8 @@
     'refresh': { cures: { self: ['par', 'brn', 'psn', 'tox'] } }, 'purify': { cures: { target: ['par', 'brn', 'psn', 'tox', 'slp', 'frz'] } },
     'rest': { restSelf: true },
     // PokeAPI has no ailment for these
-    'taunt': { ails: ['taunt'] }, 'encore': { ails: ['encore'] },
+    'taunt': { ails: ['taunt'] }, 'encore': { ails: ['encore'] }, 'salt-cure': { ails: ['saltcure'] },
+    'parting-shot': { stats: [['attack', -1], ['special-attack', -1]], statWho: 'target' }, 'curse': { stats: [] },
   };
   // Pokémon Champions changes some secondary-effect chances (Moonblast 30 → 10 %, Iron Head 30 → 20 %, Dire Claw 50 → 30 %). Sources: Playnews / Game8 guides,
   // not official patch notes. Salt Cure (1/16 a turn) and Sticky Web (−2 Speed) are changed too but those aren't simulated yet.
@@ -123,7 +124,7 @@
     if (!f.statWho && f.stats.length) f.statWho = 'target';
     // whether the extra effect counts as a "secondary effect" (Sheer Force removes it, Shield Dust / Covert Cloak block it)
     const selfDrops = f.statWho === 'self' && f.stats.length && f.stats.every(s => s[1] < 0) && f.statChance >= 100;
-    f.targetSecondary = f.damaging && (f.ails.some(c => c !== 'trap') || !!f.otherSecondary || f.flinch > 0 || (f.statWho === 'target' && f.stats.length > 0));   // binding (Fire Spin...) is a primary effect
+    f.targetSecondary = f.damaging && (f.ails.some(c => c !== 'trap' && c !== 'saltcure') || !!f.otherSecondary || f.flinch > 0 || (f.statWho === 'target' && f.stats.length > 0));   // binding (Fire Spin...) is a primary effect
     f.selfSecondary = f.damaging && f.statWho === 'self' && f.stats.length > 0 && !selfDrops && !f.setStat;
     f.secondary = f.targetSecondary || f.selfSecondary;
     cache.set(slug, f);
@@ -143,7 +144,7 @@
   function statusBlock(code, T, A, env) {
     const types = T.types || [], ab = ignoresAbility(A) && !env.self ? null : T.ability;
     if (code === 'yawn') { if ((T.vol || []).includes('yawn')) return 'already drowsy'; return statusBlock('slp', T, A, env); }
-    if (code === 'taunt' || code === 'encore' || code === 'disable' || code === 'torment' || code === 'heal-block' || code === 'embargo' || code === 'nightmare') {
+    if (code === 'taunt' || code === 'encore' || code === 'disable' || code === 'torment' || code === 'heal-block' || code === 'embargo' || code === 'nightmare' || code === 'saltcure') {
       if ((T.vol || []).includes(code)) return `already ${VOL_LABEL[code].toLowerCase()}`;
       if (ab === 'aroma-veil') return 'Aroma Veil';
       if (code === 'taunt' && ab === 'oblivious') return 'Oblivious';
@@ -201,6 +202,7 @@
         if (['clear-body', 'white-smoke', 'full-metal-body'].includes(ab)) { out.blocked.push(abName(ab)); continue; }
         if (ab === 'hyper-cutter' && stat === 'attack') { out.blocked.push('Hyper Cutter'); continue; }
         if (ab === 'big-pecks' && stat === 'defense') { out.blocked.push('Big Pecks'); continue; }
+        if (ab === 'keen-eye' && stat === 'accuracy') { out.blocked.push('Keen Eye'); continue; }
         if (ab === 'mirror-armor') { out.reflected[stat] = (out.reflected[stat] || 0) + d; continue; }
         if (owner.item === 'clear-amulet') { out.blocked.push('Clear Amulet'); continue; }
         if (env && env.tConds && env.tConds.mist && !(attacker && attacker.ability === 'infiltrator')) { out.blocked.push('Mist'); continue; }
@@ -472,7 +474,45 @@
     }
     return null;
   }
-  const NEEDS_USER_ASLEEP = new Set(['snore', 'sleep-talk']);
+  // ---------- entry hazards ----------
+  /** What the hazards on a side do to a Pokémon switching in. F = its facts, conds = { stealthRock, spikes, toxicSpikes, stickyWeb }, o = { rockEff }.
+      Returns { frac, parts, status, absorb, speed (stat changes result), boots } */
+  function hazardPlan(F, conds, o) {
+    const out = { frac: 0, parts: [], status: null, absorb: false, speed: null, boots: false };
+    if (F.item === 'heavy-duty-boots') { out.boots = true; if (!(F.types || []).includes('poison') || !F.grounded) return out; }
+    const guard = F.ability === 'magic-guard', boots = out.boots;
+    if (!boots && conds.stealthRock && !guard) { out.frac += (o.rockEff || 1) / 8; out.parts.push('Stealth Rock'); }
+    const spikes = Number(conds.spikes) || 0, tox = Number(conds.toxicSpikes) || 0;
+    if (!boots && spikes > 0 && F.grounded && !guard) { out.frac += 1 / [8, 6, 4][Math.min(spikes, 3) - 1]; out.parts.push(`Spikes ×${spikes}`); }
+    if (tox > 0 && F.grounded) {
+      if ((F.types || []).includes('poison')) out.absorb = true;   // a grounded Poison type soaks them up, boots or not
+      else if (!boots && !(F.types || []).includes('steel') && !statusBlock(tox >= 2 ? 'tox' : 'psn', F, null, { self: false })) { out.status = tox >= 2 ? 'tox' : 'psn'; out.parts.push('Toxic Spikes'); }
+    }
+    if (!boots && conds.stickyWeb && F.grounded) { out.speed = statChanges([['speed', ruleset === 'champions' ? -2 : -1]], F, { ability: null }, {}, 'foe', false); out.parts.push('Sticky Web'); }
+    return out;
+  }
+  /** Why a field-dependent move does nothing right now (Aurora Veil without snow, Steel Roller without terrain), or null. */
+  function fieldBlock(slug, env) {
+    if (slug === 'aurora-veil' && env.weather !== 'snow') return 'only works in snow';
+    if (slug === 'steel-roller' && !env.terrain) return 'fails when there is no terrain';
+    return null;
+  }
+  /** Chance (%) that a move hits, or null if it never misses. A / T = { ability, item, boosts:{accuracy, evasion}, vol } , env = { weather, physical } */
+  function hitChance(acc, A, T, env) {
+    if (!acc) return null;
+    if ((A && A.ability === 'no-guard') || (T && T.ability === 'no-guard')) return null;
+    const stage = Math.max(-6, Math.min(6, ((A && A.boosts && A.boosts.accuracy) || 0) - ((T && T.boosts && T.boosts.evasion) || 0)));
+    let p = acc * (stage >= 0 ? (3 + stage) / 3 : 3 / (3 - stage));
+    if (A && A.ability === 'compound-eyes') p *= 1.3;
+    if (A && A.ability === 'hustle' && env.physical) p *= 0.8;
+    if (A && A.item === 'wide-lens') p *= 1.1;
+    if (T && T.item === 'bright-powder') p *= 0.9;
+    if (T && ((T.ability === 'sand-veil' && env.weather === 'sand') || (T.ability === 'snow-cloak' && env.weather === 'snow'))) p *= 0.8;
+    return Math.min(100, Math.round(p * 10) / 10);
+  }
+  const CLEARS_TERRAIN = new Set(['steel-roller', 'ice-spinner']);
+
+  const NEEDS_USER_ASLEEP =new Set(['snore', 'sleep-talk']);
   const NEEDS_TARGET_ASLEEP = new Set(['dream-eater']);
   /** Why the user can't use this move right now (it only works under a condition), or null. F = user facts. */
   const userBlock = (slug, F) => (NEEDS_USER_ASLEEP.has(slug) && F && F.status !== 'slp' ? 'only works while the user is asleep' : null);
@@ -480,7 +520,7 @@
   const targetNeeds = slug => (NEEDS_TARGET_ASLEEP.has(slug) ? 'slp' : null);
   const SLEEP_USABLE = NEEDS_USER_ASLEEP;   // moves a sleeping Pokémon can still use
 
-  window.SimMoves = { statusOdds, userBlock, targetNeeds, SLEEP_USABLE, get, hasSecondary, thawsUser, thawsTarget, statusBlock, statChanges, targetPlan, selfPlan, onHit, reactivePlan, attackerHpCosts, selfCost, selfHpReasons, hasContact,
+  window.SimMoves = { hazardPlan, fieldBlock, hitChance, CLEARS_TERRAIN, statusOdds, userBlock, targetNeeds, SLEEP_USABLE, get, hasSecondary, thawsUser, thawsTarget, statusBlock, statChanges, targetPlan, selfPlan, onHit, reactivePlan, attackerHpCosts, selfCost, selfHpReasons, hasContact,
     absorbers, absorbEffect, ABSORB, isProtect, isSideGuard, protectCheck, protectPunish, protectChance, guardBlocks, PROTECT, SIDE_GUARD, RAMPAGE, restrictions, isChoice, setRuleset, VOL_TURNS,
     changesLabel, stageLabel, STATUS_LABEL, VOL_LABEL, MAJOR, PATCH, CONTACT_CHANCE };
 })();

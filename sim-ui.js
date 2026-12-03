@@ -10,7 +10,7 @@
   const TERRAIN_OPTS = [['', 'None'], ['electric', 'Electric'], ['grassy', 'Grassy'], ['misty', 'Misty'], ['psychic', 'Psychic']];
   const FIELD_TOGGLES = [['trickRoom', 'Trick Room'], ['gravity', 'Gravity'], ['magicRoom', 'Magic Room'], ['wonderRoom', 'Wonder Room']];
   const SIDE_TOGGLES = [['reflect', 'Reflect'], ['lightScreen', 'Light Screen'], ['auroraVeil', 'Aurora Veil'], ['friendGuard', 'Friend Guard'], ['stealthRock', 'Stealth Rock'], ['tailwind', 'Tailwind'],
-    ['helpingHand', 'Helping Hand'], ['charge', 'Charge'], ['battery', 'Battery'], ['powerSpot', 'Power Spot'], ['steelySpirit', 'Steely Spirit']];
+    ['helpingHand', 'Helping Hand'], ['charge', 'Charge'], ['battery', 'Battery'], ['powerSpot', 'Power Spot'], ['steelySpirit', 'Steely Spirit'], ['toxicSpikes', 'Toxic Spikes'], ['stickyWeb', 'Sticky Web']];
   const WEATHER_SETTERS = { drought: 'sun', 'orichalcum-pulse': 'sun', drizzle: 'rain', 'sand-stream': 'sand', 'snow-warning': 'snow', 'desolate-land': 'harsh-sun', 'primordial-sea': 'heavy-rain', 'delta-stream': 'strong-winds' };
   const TERRAIN_SETTERS = { 'electric-surge': 'electric', 'hadron-engine': 'electric', 'grassy-surge': 'grassy', 'misty-surge': 'misty', 'psychic-surge': 'psychic' };
   const BOOST_KEYS = ['attack', 'defense', 'special-attack', 'special-defense', 'speed'];
@@ -19,7 +19,7 @@
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const clone = o => JSON.parse(JSON.stringify(o));
   const emptyBoosts = () => ({ attack: 0, defense: 0, 'special-attack': 0, 'special-defense': 0, speed: 0 });
-  const emptyConds = () => ({ reflect: false, lightScreen: false, auroraVeil: false, friendGuard: false, stealthRock: false, spikes: 0, tailwind: false, helpingHand: false, charge: false, battery: false, powerSpot: false, steelySpirit: false });
+  const emptyConds = () => ({ reflect: false, lightScreen: false, auroraVeil: false, friendGuard: false, stealthRock: false, spikes: 0, tailwind: false, helpingHand: false, charge: false, battery: false, powerSpot: false, steelySpirit: false, toxicSpikes: 0, stickyWeb: false });
   const typeColor = t => TYPE_COLORS[t] || '#777';
 
   // ----- moves that change the field, and simple deterministic move effects -----
@@ -29,10 +29,10 @@
   const ROOM_MOVES = { 'trick-room': 'trickRoom', gravity: 'gravity', 'magic-room': 'magicRoom', 'wonder-room': 'wonderRoom' };
   // slug -> [condition, whose side ('self' = the user's side, 'opp' = the other side), turns it lasts (0 = until changed)]
   const SIDE_MOVES = { tailwind: ['tailwind', 'self', 4], reflect: ['reflect', 'self', 5], 'light-screen': ['lightScreen', 'self', 5], 'aurora-veil': ['auroraVeil', 'self', 5],
-    'helping-hand': ['helpingHand', 'self', 1], charge: ['charge', 'self', 0], 'stealth-rock': ['stealthRock', 'opp', 0] };
+    'helping-hand': ['helpingHand', 'self', 1], charge: ['charge', 'self', 0], 'stealth-rock': ['stealthRock', 'opp', 0], 'sticky-web': ['stickyWeb', 'opp', 0] };
   const CLEARS_OWN_HAZARDS = new Set(['rapid-spin', 'mortal-spin', 'tidy-up']);
   const BREAKS_SCREENS = new Set(['brick-break', 'psychic-fangs', 'raging-bull']);
-  const isFieldMove = s => !!(WEATHER_MOVES[s] || TERRAIN_MOVES[s] || ROOM_MOVES[s] || SIDE_MOVES[s] || s === 'spikes' || s === 'defog' || CLEARS_OWN_HAZARDS.has(s));
+  const isFieldMove = s => !!(WEATHER_MOVES[s] || TERRAIN_MOVES[s] || ROOM_MOVES[s] || SIDE_MOVES[s] || s === 'spikes' || s === 'toxic-spikes' || s === 'defog' || CLEARS_OWN_HAZARDS.has(s));
   // How a move picks its targets, from PokeAPI's move target (falls back to a built-in table when that data isn't loaded).
   function targetMode(slug) {
     if (isFieldMove(slug)) return 'field';
@@ -154,7 +154,7 @@
     const slot = S.myTeam[i], mon = mineMonOf(i, ms), f = fld || UI.curField || {};
     return {
       weather: f.weather, terrain: f.terrain,
-      label: slot.nickname || monDisplayName(mon), types: mon.types, base: mon.stats, level: level(), nature: slot.nature || 'hardy', sp: slot.evs, ivs: isChamp() ? null : slot.ivs,
+      label: slot.nickname || monDisplayName(mon), types: (ms && ms.typeOv) || mon.types, base: mon.stats, level: level(), nature: slot.nature || 'hardy', sp: slot.evs, ivs: isChamp() ? null : slot.ivs,
       ability: effMega('mine', i, ms) ? (mon.abilities[0] || {}).name : slot.ability, item: slot.item, status: ms ? ms.status : '', curHp: ms ? ms.hp : null,
       boosts: ms ? ms.boosts : {}, canEvolve: !mon.isFinalEvolution, weight: mon.weight, tailwind: conds ? conds.tailwind : false, flags: { flashFire: !!(ms && (ms.vol || []).includes('flashfire')) },
     };
@@ -181,7 +181,7 @@
     // a Mega always holds its Mega Stone
     if (effMega('foe', i, fs) && !fs.know.itemKnown) b.item = stoneSlugFor(S.foe[i].name, fs.mega) || b.item;
     const spec = {
-      label: monDisplayName(mon), types: mon.types, base: mon.stats, level: level(), nature: b.nature, sp: b.sp, ability: b.ability, item: b.item, status: fs.status,
+      label: monDisplayName(mon), types: (fs && fs.typeOv) || mon.types, base: mon.stats, level: level(), nature: b.nature, sp: b.sp, ability: b.ability, item: b.item, status: fs.status,
       hpPct: fs.hpPct, boosts: fs.boosts, canEvolve: !mon.isFinalEvolution, weight: mon.weight, tailwind: conds ? conds.tailwind : false, flags: { flashFire: (fs.vol || []).includes('flashfire') },
       weather: f.weather, terrain: f.terrain,
     };
@@ -207,7 +207,7 @@
 
   // ---------- battle state: replay of the log ----------
   // Per-Pokémon state that only lasts while it stays in: volatile conditions (+ their turns left / the move they point at), the last move used, Protect, rampage and Choice locks.
-  const volReset = () => ({ vol: [], volT: {}, volD: {}, last: null, prot: null, protStreak: 0, protUsed: false, lock: null, choice: null, sTurns: 0, sFor: '', confN: 0 });
+  const volReset = () => ({ vol: [], volT: {}, volD: {}, last: null, prot: null, protStreak: 0, protUsed: false, lock: null, choice: null, sTurns: 0, sFor: '', confN: 0, typeOv: null, pDone: false, roost: false, seedBy: null });
   function newMine(i) { const slot = S.myTeam[i]; const m = mineEngine(i, null, null); return Object.assign({ hp: m.stats.hp, status: '', boosts: emptyBoosts(), mega: null, active: S.leadsMine.includes(i), fainted: false }, volReset()); }
   function newFoe() { return Object.assign({ hpPct: 100, status: '', boosts: emptyBoosts(), mega: null, active: false, fainted: false, revealed: [], know: { item: null, itemKnown: false, ability: null, abilityKnown: false } }, volReset()); }
   const abilityOfActive = (st, side, i) => (side === 'mine' ? mineSpec(i, st.mine[i], null).ability : foeAssumedAbility(i, st.foe[i]));
@@ -224,7 +224,7 @@
   function factsOf(st, side, i) {
     const p = side === 'mine' ? st.mine[i] : st.foe[i];
     const mon = side === 'mine' ? mineMonOf(i, p) : foeMonOf(i, p);
-    const types = (mon && mon.types) || [], ability = sureAbility(st, side, i);
+    const types = p.typeOv || (mon && mon.types) || [], ability = sureAbility(st, side, i);
     const item = side === 'mine' ? (S.myTeam[i].item || null) : (p.know.itemKnown ? p.know.item : null);
     return { side, i, types, ability, item, status: p.status || '', vol: p.vol || [], last: p.last || null, grounded: !!st.field.gravity || !(types.includes('flying') || ability === 'levitate' || item === 'air-balloon') };
   }
@@ -250,7 +250,9 @@
           if (--p.volT[code] > 0) continue;
           delete p.volT[code]; if (p.volD) delete p.volD[code]; p.vol = (p.vol || []).filter(v => v !== code);
           if (code === 'yawn' && !p.status && !SimMoves.statusBlock('slp', factsOf(st, side, i), null, { self: false, weather: st.field.weather, terrain: st.field.terrain, tConds: st.side[side].conds })) p.status = 'slp';
+          if (code === 'perish') { if (side === 'mine') p.hp = 0; else p.hpPct = 0; p.fainted = true; p.active = false; return; }
         }
+        if (p.roost) { p.typeOv = p.roostPrev || null; p.roost = false; }
         if (!p.protUsed) p.protStreak = 0;
         p.prot = null; p.protUsed = false;
         if (p.lock) { if (p.lock.used) p.lock.used = false; else p.lock = null; }
@@ -282,9 +284,15 @@
   const restrictionsOf = (st, side, i) => SimMoves.restrictions(side === 'mine' ? st.mine[i] : st.foe[i], factsOf(st, side, i));
   function autoField(st, side, i) {
     const ab = abilityOfActive(st, side, i);
-    if (WEATHER_SETTERS[ab]) { st.field.weather = WEATHER_SETTERS[ab]; delete st.timers['f:weather']; }
-    if (TERRAIN_SETTERS[ab]) { st.field.terrain = TERRAIN_SETTERS[ab]; delete st.timers['f:terrain']; }
+    const item = side === 'mine' ? S.myTeam[i].item : (st.foe[i].know.itemKnown ? st.foe[i].know.item : null);
+    // ability weather / terrain lasts 5 turns (8 with the matching rock / Terrain Extender); the primal weathers last until replaced
+    if (WEATHER_SETTERS[ab]) {
+      const w = WEATHER_SETTERS[ab], primal = w === 'harsh-sun' || w === 'heavy-rain' || w === 'strong-winds';
+      if (primal) { st.field.weather = w; delete st.timers['f:weather']; } else setFieldValue(st, 'weather', w, ROCKS[w] === item ? 8 : 5, `${formatName(w)} weather`);
+    }
+    if (TERRAIN_SETTERS[ab]) setFieldValue(st, 'terrain', TERRAIN_SETTERS[ab], item === 'terrain-extender' ? 8 : 5, `${formatName(TERRAIN_SETTERS[ab])} Terrain`);
   }
+  const ROCKS = { sun: 'heat-rock', rain: 'damp-rock', sand: 'smooth-rock', snow: 'icy-rock' };
   // Intimidate: -1 Attack to every active opponent that doesn't have a blocking ability.
   // Contrary / Simple / Defiant / Competitive / Rattled / Guard Dog / Mirror Armor still react to it.
   const INTIMIDATE_BLOCKERS = new Set(['clear-body', 'white-smoke', 'hyper-cutter', 'inner-focus', 'oblivious', 'own-tempo', 'scrappy', 'full-metal-body']);
@@ -328,17 +336,23 @@
   function applyMoveEffects(st, ev) {
     const slug = ev.move, me = ev.actor.s, opp = me === 'mine' ? 'foe' : 'mine';
     const who = me === 'mine' ? 'your side' : 'their side', whoOpp = me === 'mine' ? 'their side' : 'your side';
-    if (WEATHER_MOVES[slug]) setFieldValue(st, 'weather', WEATHER_MOVES[slug], 5, `${formatName(WEATHER_MOVES[slug])} weather`);
-    else if (TERRAIN_MOVES[slug]) setFieldValue(st, 'terrain', TERRAIN_MOVES[slug], 5, `${formatName(TERRAIN_MOVES[slug])} Terrain`);
+    const userItem = factsOf(st, me, ev.actor.i).item;
+    const clearHazards = side => { setCondValue(st, side, 'stealthRock', false, 0, ''); setCondValue(st, side, 'spikes', 0, 0, ''); setCondValue(st, side, 'toxicSpikes', 0, 0, ''); setCondValue(st, side, 'stickyWeb', false, 0, ''); };
+    if (WEATHER_MOVES[slug]) setFieldValue(st, 'weather', WEATHER_MOVES[slug], ROCKS[WEATHER_MOVES[slug]] === userItem ? 8 : 5, `${formatName(WEATHER_MOVES[slug])} weather`);
+    else if (TERRAIN_MOVES[slug]) setFieldValue(st, 'terrain', TERRAIN_MOVES[slug], userItem === 'terrain-extender' ? 8 : 5, `${formatName(TERRAIN_MOVES[slug])} Terrain`);
     else if (ROOM_MOVES[slug]) { const k = ROOM_MOVES[slug]; setFieldValue(st, k, k === 'trickRoom' && st.field.trickRoom ? false : true, 5, formatName(slug)); }
     else if (SIDE_MOVES[slug]) {
-      const [cond, whose, turns] = SIDE_MOVES[slug]; const side = whose === 'self' ? me : opp;
-      setCondValue(st, side, cond, true, turns, `${formatName(slug)} (${whose === 'self' ? who : whoOpp})`);
+      const [cond, whose, turns0] = SIDE_MOVES[slug]; const side = whose === 'self' ? me : opp;
+      const screen = cond === 'reflect' || cond === 'lightScreen' || cond === 'auroraVeil';
+      const turns = screen && userItem === 'light-clay' ? 8 : turns0;
+      if (!(slug === 'aurora-veil' && SimMoves.fieldBlock(slug, { weather: st.field.weather, terrain: st.field.terrain }))) setCondValue(st, side, cond, true, turns, `${formatName(slug)} (${whose === 'self' ? who : whoOpp})`);
     } else if (slug === 'spikes') setCondValue(st, opp, 'spikes', Math.min(3, (st.side[opp].conds.spikes || 0) + 1), 0, '');
+    else if (slug === 'toxic-spikes') setCondValue(st, opp, 'toxicSpikes', Math.min(2, (Number(st.side[opp].conds.toxicSpikes) || 0) + 1), 0, '');
     else if (slug === 'defog') {
       for (const k of ['reflect', 'lightScreen', 'auroraVeil']) setCondValue(st, opp, k, false, 0, '');
-      for (const side of ['mine', 'foe']) { setCondValue(st, side, 'stealthRock', false, 0, ''); setCondValue(st, side, 'spikes', 0, 0, ''); }
-    } else if (CLEARS_OWN_HAZARDS.has(slug)) { setCondValue(st, me, 'stealthRock', false, 0, ''); setCondValue(st, me, 'spikes', 0, 0, ''); }
+      clearHazards('mine'); clearHazards('foe');
+    } else if (CLEARS_OWN_HAZARDS.has(slug)) clearHazards(me);
+    if (SimMoves.CLEARS_TERRAIN.has(slug) && !ev.missed && ev.targets.some(t => !t.immune && !t.blocked)) setFieldValue(st, 'terrain', '', 0, '');
 
     const part = (s, i) => (s === 'mine' ? st.mine[i] : st.foe[i]);
     const f = SimMoves.get(slug), em = engMove(slug), actor = part(me, ev.actor.i);
@@ -408,7 +422,7 @@
         for (const it of SimMoves.targetPlan(slug, A, T, env).items) {
           if (it.blocked || !(it.auto || chosen.has(it.id))) continue;
           if (it.kind === 'status') { if (!p.status) p.status = it.code; }
-          else if (it.kind === 'vol') addVol(p, it.code);
+          else if (it.kind === 'vol') { addVol(p, it.code); if (it.code === 'seed') p.seedBy = { s: me, i: ev.actor.i }; }
           else if (it.kind === 'stat') applyStatItem(it, p, T, A, env, 'foe');
         }
         if (BREAKS_SCREENS.has(slug) && tr.s !== me && tr.lost > 0) for (const k of ['reflect', 'lightScreen', 'auroraVeil']) setCondValue(st, tr.s, k, false, 0, '');
@@ -438,6 +452,57 @@
     const cost = userGaveHp ? null : SimMoves.selfCost(slug, aFacts());
     if (cost) lose(me, ev.actor.i, fracAmount(me, ev.actor.i, cost.frac, cost.round));
     if (f.faints) { if (me === 'mine') actor.hp = 0; else actor.hpPct = 0; actor.fainted = true; actor.active = false; }
+    applySpecial(st, ev);
+  }
+  /** Moves with bespoke effects: stage manipulation, type changes, Curse, Perish Song, Aqua Ring / Ingrain, Wish, Future Sight, Substitute. */
+  function applySpecial(st, ev) {
+    const slug = ev.move, me = ev.actor.s, ai = ev.actor.i;
+    const part = (s, i) => (s === 'mine' ? st.mine[i] : st.foe[i]);
+    const actor = part(me, ai);
+    const hit = ev.targets.filter(t => !t.immune && !t.blocked && !(t.s === me && t.i === ai)).map(t => ({ t, p: part(t.s, t.i) })).filter(x => x.p);
+    const allActive = () => ['mine', 'foe'].flatMap(s => (s === 'mine' ? st.mine : st.foe).map((p, i) => ({ s, i, p })).filter(x => x.p.active && !x.p.fainted && (x.s === 'mine' || S.foe[x.i].name)));
+    const typesNow = (s, i) => factsOf(st, s, i).types;
+    const ALL = BOOST_KEYS.concat(['accuracy', 'evasion']);
+    const swapKeys = (a, b, keys) => keys.forEach(k => { const x = a.boosts[k] || 0; a.boosts[k] = b.boosts[k] || 0; b.boosts[k] = x; });
+    const retype = (p, s, i, add) => { const cur = typesNow(s, i); p.typeOv = cur.includes(add) ? cur.slice() : cur.concat(add); };
+    switch (slug) {
+      // stat stages
+      case 'haze': allActive().forEach(x => { x.p.boosts = emptyBoosts(); }); break;
+      case 'clear-smog': hit.forEach(({ p }) => { p.boosts = emptyBoosts(); }); break;
+      case 'psych-up': if (hit[0]) actor.boosts = Object.assign(emptyBoosts(), clone(hit[0].p.boosts)); break;
+      case 'heart-swap': if (hit[0]) swapKeys(actor, hit[0].p, ALL); break;
+      case 'guard-swap': if (hit[0]) swapKeys(actor, hit[0].p, ['defense', 'special-defense']); break;
+      case 'power-swap': if (hit[0]) swapKeys(actor, hit[0].p, ['attack', 'special-attack']); break;
+      case 'topsy-turvy': hit.forEach(({ p }) => ALL.forEach(k => { if (p.boosts[k]) p.boosts[k] = -p.boosts[k]; })); break;
+      case 'spectral-thief': hit.forEach(({ p }) => ALL.forEach(k => { const v = p.boosts[k] || 0; if (v > 0) { actor.boosts[k] = clamp((actor.boosts[k] || 0) + v, -6, 6); p.boosts[k] = 0; } })); break;
+      // types
+      case 'soak': hit.forEach(({ p }) => { p.typeOv = ['water']; }); break;
+      case 'magic-powder': hit.forEach(({ p }) => { p.typeOv = ['psychic']; }); break;
+      case 'forests-curse': hit.forEach(({ t, p }) => retype(p, t.s, t.i, 'grass')); break;
+      case 'trick-or-treat': hit.forEach(({ t, p }) => retype(p, t.s, t.i, 'ghost')); break;
+      case 'burn-up': if (hit.length) actor.typeOv = typesNow(me, ai).filter(t => t !== 'fire'); break;
+      case 'double-shock': if (hit.length) actor.typeOv = typesNow(me, ai).filter(t => t !== 'electric'); break;
+      case 'reflect-type': if (hit[0]) actor.typeOv = typesNow(hit[0].t.s, hit[0].t.i).slice(); break;
+      case 'conversion': { const m0 = me === 'mine' ? (S.myTeam[ai].moves || []).filter(Boolean)[0] : null; if (m0) actor.typeOv = [engMove(m0).type]; break; }
+      case 'roost': { const cur = typesNow(me, ai); if (cur.includes('flying')) { actor.roostPrev = actor.typeOv || null; actor.roost = true; actor.typeOv = cur.filter(t => t !== 'flying'); } break; }
+      // lingering conditions
+      case 'curse': {
+        if (typesNow(me, ai).includes('ghost')) {
+          if (me === 'mine') actor.hp = Math.max(0, actor.hp - Math.floor(maxHpOf(ai, st) / 2)); else actor.hpPct = Math.max(0, actor.hpPct - 50);
+          if (me === 'mine' ? actor.hp <= 0 : actor.hpPct <= 0) { actor.fainted = true; actor.active = false; }
+          hit.forEach(({ p }) => addVol(p, 'curse'));
+        } else bump(actor, { attack: 1, defense: 1, speed: -1 });
+        break;
+      }
+      case 'perish-song': allActive().forEach(x => { if (!x.p.vol.includes('perish') && sureAbility(st, x.s, x.i) !== 'soundproof') addVol(x.p, 'perish'); }); break;
+      case 'aqua-ring': addVol(actor, 'aqua-ring'); break;
+      case 'ingrain': addVol(actor, 'ingrain'); break;
+      case 'wish': st.wish.push({ side: me, i: ai, left: 2 }); break;
+      case 'future-sight': case 'doom-desire': if (hit[0]) st.future.push({ side: hit[0].t.s, i: hit[0].t.i, left: 3, move: slug }); break;
+      case 'substitute': addVol(actor, 'sub'); break;
+      case 'destiny-bond': addVol(actor, 'dbond'); break;
+      default: break;
+    }
   }
   // ----- end-of-turn damage / healing -----
   // Poison (1/8), Toxic (n/16), burn (1/16; 1/8 before Gen 7), Sandstorm (and Hail before Gen 9), Leftovers / Black Sludge, Grassy Terrain, plus the
@@ -448,11 +513,11 @@
   const HAIL_SAFE_AB = new Set(['ice-body', 'snow-cloak', 'slush-rush', 'overcoat', 'magic-guard']);
   function pokeFacts(st, side, i) {
     const p = side === 'mine' ? st.mine[i] : st.foe[i];
-    if (side === 'mine') return { p, types: mineMonOf(i, p).types || [], ability: abilityOfActive(st, 'mine', i), item: S.myTeam[i].item || null };
-    return { p, types: foeMonOf(i, p).types || [], ability: foeAssumedAbility(i, p), item: p.know.itemKnown ? p.know.item : null };
+    if (side === 'mine') return { p, types: p.typeOv || mineMonOf(i, p).types || [], ability: abilityOfActive(st, 'mine', i), item: S.myTeam[i].item || null };
+    return { p, types: p.typeOv || foeMonOf(i, p).types || [], ability: foeAssumedAbility(i, p), item: p.know.itemKnown ? p.know.item : null };
   }
   function applyResiduals(st) {
-    const notes = [], gen = gameGen();
+    const notes = [], gen = gameGen(), leech = [];
     for (const side of ['mine', 'foe']) {
       (side === 'mine' ? st.mine : st.foe).forEach((p, i) => {
         if (!p.active || p.fainted || (side === 'foe' && !S.foe[i].name)) return;
@@ -479,6 +544,18 @@
           else if (!guard) add(p.status === 'tox' ? Math.min(15, p.toxN) / 16 : 1 / 8, p.status === 'tox' ? `Toxic ×${p.toxN}` : 'poison');
         }
         if (p.status === 'brn' && !guard) add((gen >= 7 ? 1 / 16 : 1 / 8) / (ab === 'heatproof' ? 2 : 1), 'burn');
+        // lingering conditions: Leech Seed, binding moves, Salt Cure, Nightmare, Curse, Aqua Ring, Ingrain
+        const vols = p.vol || [];
+        if (p.status !== 'slp' && vols.includes('nightmare')) p.vol = vols.filter(v => v !== 'nightmare');
+        if (!guard) {
+          if (vols.includes('seed')) { add(1 / 8, 'Leech Seed'); leech.push({ from: p.seedBy }); }
+          if (vols.includes('trap')) add(1 / 8, 'binding');
+          if (vols.includes('saltcure')) add((types.includes('water') || types.includes('steel') ? 1 / 4 : 1 / 8) / (isChamp() ? 2 : 1), 'Salt Cure');
+          if (vols.includes('nightmare') && p.status === 'slp') add(1 / 4, 'Nightmare');
+          if (vols.includes('curse')) add(1 / 4, 'Curse');
+        }
+        if (vols.includes('aqua-ring')) add(-1 / 16, 'Aqua Ring');
+        if (vols.includes('ingrain')) add(-1 / 16, 'Ingrain');
         if (!net) return;
         const name = side === 'mine' ? (S.myTeam[i].nickname || monDisplayName(mineMonOf(i, p))) : monDisplayName(foeMonOf(i, p));
         if (side === 'mine') p.hp = clamp(Math.round(p.hp - net), 0, maxHp); else p.hpPct = clamp(Math.round((p.hpPct - net) * 10) / 10, 0, 100);
@@ -488,10 +565,57 @@
         notes.push(`${name} ${net < 0 ? '+' : '−'}${mag}${side === 'mine' ? ' HP' : '%'} (${why.join(', ')})${gone ? ' — fainted' : ''}`);
       });
     }
+    // Leech Seed heals the Pokémon that planted it (about 1/8 of its own max HP; the exact amount is 1/8 of the victim's)
+    leech.forEach(l => {
+      const s = l.from; if (!s) return;
+      const q = s.s === 'mine' ? st.mine[s.i] : st.foe[s.i];
+      if (!q || !q.active || q.fainted) return;
+      if (s.s === 'mine') q.hp = clamp(q.hp + Math.floor(maxHpOf(s.i, st) / 8), 0, maxHpOf(s.i, st)); else q.hpPct = clamp(q.hpPct + 12.5, 0, 100);
+      notes.push(`${monName(st, s.s, s.i)} recovers HP (Leech Seed, approx.)`);
+    });
     return notes;
   }
+  const monName = (st, s, i) => (s === 'mine' ? (S.myTeam[i].nickname || monDisplayName(mineMonOf(i, st.mine[i]))) : monDisplayName(foeMonOf(i, st.foe[i])));
+  /** Wish heals and Future Sight / Doom Desire hits that land at the end of this turn. */
+  function applyDelayed(st) {
+    const notes = [];
+    st.wish = st.wish.filter(w => {
+      if (--w.left > 0) return true;
+      const p = w.side === 'mine' ? st.mine[w.i] : st.foe[w.i];
+      if (p && p.active && !p.fainted) {
+        if (w.side === 'mine') p.hp = clamp(p.hp + Math.floor(maxHpOf(w.i, st) / 2), 0, maxHpOf(w.i, st)); else p.hpPct = clamp(p.hpPct + 50, 0, 100);
+        notes.push(`${monName(st, w.side, w.i)} is healed by Wish`);
+      }
+      return false;
+    });
+    st.future = st.future.filter(f => {
+      if (--f.left > 0) return true;
+      notes.push(`${formatName(f.move)} hits ${monName(st, f.side, f.i)} — enter the HP it has left with an override`);
+      return false;
+    });
+    return notes;
+  }
+  /** Entry hazards hit a Pokémon as it switches in (Stealth Rock, Spikes, Toxic Spikes, Sticky Web). Opponents are assumed not to hold Heavy-Duty Boots unless it's known. */
+  function applyHazards(st, ev, side, i) {
+    const p = side === 'mine' ? st.mine[i] : st.foe[i], conds = st.side[side].conds;
+    if (!p || p.fainted || !(conds.stealthRock || conds.spikes || conds.toxicSpikes || conds.stickyWeb)) return;
+    const F = factsOf(st, side, i);
+    const plan = SimMoves.hazardPlan(F, conds, { rockEff: CalcEngine.typeEffectiveness('rock', F.types, gameGen()) });
+    const notes = [];
+    if (plan.boots && !plan.absorb) { notes.push('Heavy-Duty Boots'); st.hazNotes.set(ev, notes); return; }
+    if (plan.frac) {
+      const amt = side === 'mine' ? Math.max(1, Math.floor(maxHpOf(i, st) * plan.frac)) : Math.round(plan.frac * 1000) / 10;
+      if (side === 'mine') p.hp = clamp(p.hp - amt, 0, maxHpOf(i, st)); else p.hpPct = clamp(Math.round((p.hpPct - amt) * 10) / 10, 0, 100);
+      notes.push(`−${amt}${side === 'mine' ? ' HP' : '%'} (${plan.parts.filter(x => /Rock|Spikes ×/.test(x)).join(', ')})`);
+      if (side === 'mine' ? p.hp <= 0 : p.hpPct <= 0) { p.fainted = true; p.active = false; notes.push('fainted'); }
+    }
+    if (plan.absorb) { setCondValue(st, side, 'toxicSpikes', 0, 0, ''); notes.push('absorbed the Toxic Spikes'); }
+    if (plan.status && !p.fainted && !p.status) { p.status = plan.status; notes.push(plan.status === 'tox' ? 'badly poisoned' : 'poisoned'); }
+    if (plan.speed && !p.fainted) { bump(p, plan.speed.applied); const sp = plan.speed.applied.speed; if (sp) notes.push(`Speed ${sp > 0 ? '+' : '−'}${Math.abs(sp)} (Sticky Web)`); }
+    if (notes.length) st.hazNotes.set(ev, notes);
+  }
   function initialState() {
-    const st = { turn: 1, moved: new Set(), resNotes: new Map(), field: { weather: '', terrain: '', trickRoom: false, gravity: false, magicRoom: false, wonderRoom: false }, side: { mine: { conds: emptyConds() }, foe: { conds: emptyConds() } }, mine: [], foe: [], timers: {}, guard: { mine: {}, foe: {} }, talk: new Set() };
+    const st = { turn: 1, moved: new Set(), resNotes: new Map(), field: { weather: '', terrain: '', trickRoom: false, gravity: false, magicRoom: false, wonderRoom: false }, side: { mine: { conds: emptyConds() }, foe: { conds: emptyConds() } }, mine: [], foe: [], timers: {}, guard: { mine: {}, foe: {} }, talk: new Set(), wish: [], future: [], hazNotes: new Map() };
     S.myTeam.forEach((_, i) => st.mine.push(newMine(i)));
     S.foe.forEach((f, i) => { const fs = newFoe(); fs.active = S.leadsFoe.includes(i); st.foe.push(fs); });
     S.leadsMine.forEach(i => autoField(st, 'mine', i));
@@ -505,7 +629,7 @@
     const part = (s, i) => (s === 'mine' ? st.mine[i] : st.foe[i]);
     switch (ev.t) {
       case 'turn': {
-        if (S.autoResidual !== false) { const notes = applyResiduals(st); if (notes.length) st.resNotes.set(ev, notes); }
+        if (S.autoResidual !== false) { const notes = applyResiduals(st).concat(applyDelayed(st)); if (notes.length) st.resNotes.set(ev, notes); }
         endOfTurnUpkeep(st); st.talk.clear();
         st.turn++; st.moved.clear(); tickTimers(st); break;
       }
@@ -571,7 +695,8 @@
       case 'switch': {
         const side = ev.side, out = part(side, ev.out), inn = part(side, ev.in);
         if (out) { out.active = false; out.boosts = emptyBoosts(); out.toxN = 0; Object.assign(out, volReset()); }
-        if (inn) { inn.active = true; inn.fainted = false; }
+        if (inn) { inn.active = true; inn.fainted = false; applyHazards(st, ev, side, ev.in); }
+        if (inn && inn.fainted) break;
         autoField(st, side, ev.in);
         autoIntimidate(st, side, ev.in);
         break;
@@ -835,7 +960,7 @@
   }
 
   function stagesHtml(side, i, boosts) {
-    return BOOST_KEYS.map(k => { const v = boosts[k] || 0; return v ? `<span class="sm-stage ${v > 0 ? 'up' : 'down'}">${STAT_LABELS[k]} ${v > 0 ? '+' : ''}${v}</span>` : ''; }).join('');
+    return BOOST_KEYS.concat(['accuracy', 'evasion']).map(k => { const v = boosts[k] || 0; return v ? `<span class="sm-stage ${v > 0 ? 'up' : 'down'}">${STAT_LABELS[k] || (k === 'accuracy' ? 'Acc' : 'Eva')} ${v > 0 ? '+' : ''}${v}</span>` : ''; }).join('');
   }
   /** Status badge; sleep / freeze / paralysis also show what to expect on its next move (Champions and mainline differ). */
   function statusChip(s, p) {
@@ -852,6 +977,7 @@
       if (k === 'conf') { const od = SimMoves.statusOdds('conf', p.confN); if (od) { t += ` · ${od.label}`; title = od.title; } }
       return `<span class="sm-stage down"${title ? ` title="${esc(title)}"` : ''}>${esc(t)}</span>`;
     });
+    if (p.typeOv) out.push(`<span class="sm-stage down" title="Its type was changed">Type: ${esc(p.typeOv.length ? p.typeOv.map(formatName).join('/') : 'none')}</span>`);
     if (p.prot) out.push(`<span class="sm-stage up" title="Moves aimed at it this turn are blocked unless they get through protection">${esc(formatName(p.prot))}</span>`);
     if (p.lock) out.push(`<span class="sm-stage down" title="Locked in for 2–3 turns, then it becomes confused">Locked: ${esc(formatName(p.lock.move))} · turn ${p.lock.n} of 2–3</span>`);
     else if (p.choice && F && SimMoves.isChoice(F) && !(p.vol || []).includes('encore')) out.push(`<span class="sm-stage down" title="Choice item: stuck with this move until it switches out">Locked: ${esc(formatName(p.choice))}</span>`);
@@ -1101,7 +1227,7 @@
       const why = { slp: 'is fast asleep', frz: 'is frozen solid', par: 'is fully paralyzed', flinch: 'flinched', conf: 'hurt itself in its confusion', snap: 'snapped out of its confusion' }[ev.why] || ev.why;
       return `<b>${esc(who(ev.side, ev.i))}</b> ${why}${ev.lost != null ? ` <span class="sm-dim">· lost ${Math.abs(ev.lost)}${ev.side === 'mine' ? ' HP' : '%'}</span>` : ''}`;
     }
-    if (ev.t === 'switch') return `${esc(who(ev.side, ev.out))} → ${esc(who(ev.side, ev.in))} switched in`;
+    if (ev.t === 'switch') return `${esc(who(ev.side, ev.out))} → ${esc(who(ev.side, ev.in))} switched in${(st.hazNotes.get(ev) || []).length ? ` <span class="sm-fxlog">· ${esc(st.hazNotes.get(ev).join('; '))}</span>` : ''}`;
     if (ev.t === 'turn') return `<i>Turn ${ev.n} begins</i>`;
     if (ev.t === 'set' && ev.what === 'mega') {
       const baseNm = ev.side === 'mine' ? (S.myTeam[ev.i] ? (S.myTeam[ev.i].nickname || monDisplayName(rosterMon(S.myTeam[ev.i].pokemonName))) : '?') : (S.foe[ev.i] && S.foe[ev.i].name ? monDisplayName(rosterMon(S.foe[ev.i].name)) : '?');
@@ -1151,6 +1277,7 @@
       if (chk.blocks) out.opts.push(p.prot); else if (chk.note) out.notes.push(chk.note);
     }
     const prio = (moveDetails.get(c.move) || {}).priority || 0;
+    if (st.field.terrain === 'psychic' && prio > 0 && a.s !== c.side && factsOf(st, a.s, a.i).grounded) out.opts.push('psychic-terrain');
     Object.keys((st.guard && st.guard[a.s]) || {}).forEach(g => { if (SimMoves.guardBlocks(g, { damaging: !isStatus, spread: mode === 'spread', priority: prio })) out.opts.push(g); });
     return out;
   }
@@ -1247,7 +1374,7 @@
     cant.push(['flinch', 'Flinched']);
     if ((ap.vol || []).includes('conf')) cant.push(['conf', 'Hurt itself in confusion'], ['snap', 'Snapped out of confusion']);
     const cantHtml = `<div class="sm-cant"><span class="sm-dim">Couldn’t move:</span> ${cant.map(([w, l]) => `<button type="button" class="sm-chip" data-act="cant" data-why="${w}">${l}</button>`).join('')}</div>`;
-    const userNote = c.move ? SimMoves.userBlock(c.move, factsOf(st, side, i)) : null;
+    const userNote = c.move ? (SimMoves.userBlock(c.move, factsOf(st, side, i)) || SimMoves.fieldBlock(c.move, { weather: st.field.weather, terrain: st.field.terrain })) : null;
     const restrictNote = R.why.length ? `<div class="sm-fx"><span class="sm-fxno">${R.why.map(esc).join(' · ')}</span></div>` : '';
     const breaksRule = !!c.move && !allowed(c.move);
     const dl = side === 'foe' ? `<datalist id="sim-moves">${Array.from(actorMon.allMoveNames).filter(s => moveDetails.has(s)).map(s => `<option value="${esc(formatName(s))}">`).join('')}</datalist>` : '';
@@ -1291,6 +1418,16 @@
       : mode === 'self' ? `<div class="sm-dim">${heals ? 'It heals itself — enter the HP it has now.' : 'It only affects the user — nothing to enter.'}</div>`
       : mode === 'ally' ? `<div class="sm-dim">Aimed at an ally.</div>`
       : `<div class="sm-dim">${mode === 'spread' ? 'Hits several Pokémon — untick any it missed.' : 'On whom?'}${showHp ? ` Then enter ${side === 'foe' ? 'the HP your Pokémon has left' : 'the % the opponent has left'}.` : ' Known stat and status changes are applied automatically.'}</div>`;
+    // chance the move connects (accuracy and evasion stages, abilities, weather)
+    let hitNote = '';
+    if (sel) {
+      const acc0 = (moveDetails.get(sel) || {}).accuracy, tg0 = c.targets.find(x => x.s !== side), tp = tg0 ? (tg0.s === 'mine' ? st.mine[tg0.i] : st.foe[tg0.i]) : null;
+      let acc = acc0;
+      if (acc && (sel === 'thunder' || sel === 'hurricane')) acc = st.field.weather === 'rain' || st.field.weather === 'heavy-rain' ? 0 : (st.field.weather === 'sun' || st.field.weather === 'harsh-sun' ? 50 : acc);
+      if (acc && sel === 'blizzard' && st.field.weather === 'snow') acc = 0;
+      const pc = SimMoves.hitChance(acc, Object.assign({}, factsOf(st, side, i), { boosts: ap.boosts }), tp ? Object.assign({}, factsOf(st, tg0.s, tg0.i), { boosts: tp.boosts }) : null, { weather: st.field.weather, physical: !!em && em.category === 'physical' });
+      if (pc != null && pc < 100) hitNote = `Hits about ${pc}% of the time.`;
+    }
     const effNote = sel ? esc(effectPreview(sel, side)) : '';
     const hitOpts = em && (sim.extras.get(sel) || {}).maxHits > (sim.extras.get(sel) || {}).minHits ? (() => { const x = sim.extras.get(sel); const o = []; for (let n = x.minHits; n <= x.maxHits; n++) o.push(n); return o; })() : null;
     return `<div class="sm-composer"><div class="sm-comp-title">Turn ${st.turn} · <b class="${side === 'mine' ? 'tm' : 'tf'}">${esc(actorLabel)}</b> used</div>
@@ -1301,6 +1438,7 @@
       ${cantHtml}${restrictNote}${userNote ? `<div class="sm-fx"><span class="sm-fxno">⚠ ${esc(formatName(sel))} ${esc(userNote)}</span></div>` : ''}${breaksRule ?`<div class="sm-fx"><span class="sm-fxno">⚠ ${esc(formatName(sel))} isn’t normally possible right now — log it anyway if that’s what you saw.</span></div>` : ''}
       ${sel ? `${prompt}${rows ? `<div class="sm-targets">${rows}</div>` : ''}
         ${selfFxHtml(st, c)}
+        ${hitNote ? `<div class="sm-effect"><small class="sm-dim">${esc(hitNote)}</small></div>` : ''}
         ${effNote ? `<div class="sm-effect">${effNote}</div>` : ''}
         <div class="sm-comp-opts">${isStatus ? '' : `<label class="chk"><input type="checkbox" data-cmp="crit"${c.crit ? ' checked' : ''}> Critical hit</label>`}<label class="chk"><input type="checkbox" data-cmp="missed"${c.missed ? ' checked' : ''}> ${isStatus ? 'Failed / missed' : 'Missed'}</label>
           ${hitOpts ? `<label>Hits <select data-cmp="hits">${hitOpts.map(n => opt(n, n, n === (c.hits || 0))).join('')}</select></label>` : ''}</div>
