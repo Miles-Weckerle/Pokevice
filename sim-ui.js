@@ -155,7 +155,7 @@
     return {
       weather: f.weather, terrain: f.terrain,
       label: slot.nickname || monDisplayName(mon), types: (ms && ms.typeOv) || mon.types, base: mon.stats, level: level(), nature: slot.nature || 'hardy', sp: slot.evs, ivs: isChamp() ? null : slot.ivs,
-      ability: effMega('mine', i, ms) ? (mon.abilities[0] || {}).name : slot.ability, item: slot.item, status: ms ? ms.status : '', curHp: ms ? ms.hp : null,
+      ability: ms && ms.abilOv !== undefined ? ms.abilOv : (effMega('mine', i, ms) ? (mon.abilities[0] || {}).name : slot.ability), item: ms && ms.itemOv !== undefined ? ms.itemOv : slot.item, status: ms ? ms.status : '', curHp: ms ? ms.hp : null,
       boosts: ms ? ms.boosts : {}, canEvolve: !mon.isFinalEvolution, weight: mon.weight, tailwind: conds ? conds.tailwind : false, flags: { flashFire: !!(ms && (ms.vol || []).includes('flashfire')) },
     };
   }
@@ -164,6 +164,7 @@
   // ----- foe side -----
   function foeMonOf(i, fs) { const base = S.foe[i].name; return rosterMon((fs && effMega('foe', i, fs)) || base); }
   function foeAssumedAbility(i, fs) {
+    if (fs.abilOv !== undefined) return fs.abilOv || null;
     if (fs.know.abilityKnown) return fs.know.ability;
     const pri = foePri(i, fs), mon = foeMonOf(i, fs);
     if (effMega('foe', i, fs) && mon.abilities[0]) return mon.abilities[0].name;
@@ -180,6 +181,8 @@
     if (effMega('foe', i, fs) && mon.abilities[0] && !fs.know.abilityKnown) b.ability = mon.abilities[0].name;
     // a Mega always holds its Mega Stone
     if (effMega('foe', i, fs) && !fs.know.itemKnown) b.item = stoneSlugFor(S.foe[i].name, fs.mega) || b.item;
+    if (fs.abilOv !== undefined) b.ability = fs.abilOv || null;
+    if (fs.itemOv !== undefined) b.item = fs.itemOv;
     const spec = {
       label: monDisplayName(mon), types: (fs && fs.typeOv) || mon.types, base: mon.stats, level: level(), nature: b.nature, sp: b.sp, ability: b.ability, item: b.item, status: fs.status,
       hpPct: fs.hpPct, boosts: fs.boosts, canEvolve: !mon.isFinalEvolution, weight: mon.weight, tailwind: conds ? conds.tailwind : false, flags: { flashFire: (fs.vol || []).includes('flashfire') },
@@ -207,7 +210,7 @@
 
   // ---------- battle state: replay of the log ----------
   // Per-Pokémon state that only lasts while it stays in: volatile conditions (+ their turns left / the move they point at), the last move used, Protect, rampage and Choice locks.
-  const volReset = () => ({ vol: [], volT: {}, volD: {}, last: null, prot: null, protStreak: 0, protUsed: false, lock: null, choice: null, sTurns: 0, sFor: '', confN: 0, typeOv: null, pDone: false, roost: false, seedBy: null });
+  const volReset = () => ({ vol: [], volT: {}, volD: {}, last: null, prot: null, protStreak: 0, protUsed: false, lock: null, choice: null, sTurns: 0, sFor: '', confN: 0, typeOv: null, pDone: false, roost: false, seedBy: null, charging: null, recharge: 0, redirect: null, abilOv: undefined });
   function newMine(i) { const slot = S.myTeam[i]; const m = mineEngine(i, null, null); return Object.assign({ hp: m.stats.hp, status: '', boosts: emptyBoosts(), mega: null, active: S.leadsMine.includes(i), fainted: false }, volReset()); }
   function newFoe() { return Object.assign({ hpPct: 100, status: '', boosts: emptyBoosts(), mega: null, active: false, fainted: false, revealed: [], know: { item: null, itemKnown: false, ability: null, abilityKnown: false } }, volReset()); }
   const abilityOfActive = (st, side, i) => (side === 'mine' ? mineSpec(i, st.mine[i], null).ability : foeAssumedAbility(i, st.foe[i]));
@@ -215,6 +218,7 @@
   function sureAbility(st, side, i) {
     if (side === 'mine') return mineSpec(i, st.mine[i], null).ability || null;
     const fs = st.foe[i];
+    if (fs.abilOv !== undefined) return fs.abilOv || null;
     if (fs.know.abilityKnown) return fs.know.ability || null;
     const mon = foeMonOf(i, fs);
     if (effMega('foe', i, fs) && mon && mon.abilities[0]) return mon.abilities[0].name;
@@ -225,7 +229,7 @@
     const p = side === 'mine' ? st.mine[i] : st.foe[i];
     const mon = side === 'mine' ? mineMonOf(i, p) : foeMonOf(i, p);
     const types = p.typeOv || (mon && mon.types) || [], ability = sureAbility(st, side, i);
-    const item = side === 'mine' ? (S.myTeam[i].item || null) : (p.know.itemKnown ? p.know.item : null);
+    const item = itemOf(side, i, p);
     return { side, i, types, ability, item, status: p.status || '', vol: p.vol || [], last: p.last || null, grounded: !!st.field.gravity || !(types.includes('flying') || ability === 'levitate' || item === 'air-balloon') };
   }
   /** Context a move's effects depend on. */
@@ -253,6 +257,8 @@
           if (code === 'perish') { if (side === 'mine') p.hp = 0; else p.hpPct = 0; p.fainted = true; p.active = false; return; }
         }
         if (p.roost) { p.typeOv = p.roostPrev || null; p.roost = false; }
+        if (p.recharge > 0) p.recharge--;
+        if (p.redirect) p.redirect = null;
         if (!p.protUsed) p.protStreak = 0;
         p.prot = null; p.protUsed = false;
         if (p.lock) { if (p.lock.used) p.lock.used = false; else p.lock = null; }
@@ -265,6 +271,21 @@
     const slug = ev.move, side = ev.actor.s, a = side === 'mine' ? st.mine[ev.actor.i] : st.foe[ev.actor.i];
     if (!a) return;
     a.last = slug; a.choice = slug;
+    // two-turn moves: the first turn charges (semi-invulnerable for Fly / Dig / Dive…), the next turn hits
+    if (ev.charge) a.charging = { move: slug, semi: SimMoves.CHARGE[slug] === 'semi' };
+    else a.charging = null;
+    // recharge after Hyper Beam, Giga Impact… (only if it connected)
+    const ex = sim.extras.get(slug) || {};
+    if ((ex.flags || []).includes('recharge') && !ev.missed && ev.targets.some(t => !t.immune && !t.blocked)) a.recharge = 2;
+    else if (a.recharge) a.recharge = 0;
+    // switching moves: the next switch of this Pokémon may pass things on (Baton Pass, Shed Tail)
+    if (SimMoves.PIVOT.has(slug) && !ev.missed) st.pivot = { side, i: ev.actor.i, slug };
+    if (slug !== 'destiny-bond' && a.vol) a.vol = a.vol.filter(v => v !== 'dbond');
+    if (slug === 'follow-me' || slug === 'rage-powder') a.redirect = slug;
+    if (slug === 'spotlight') ev.targets.forEach(t => { const q = t.s === 'mine' ? st.mine[t.i] : st.foe[t.i]; if (q) q.redirect = slug; });
+    // Protean / Libero: becomes the type of the move it uses (once per switch-in)
+    const pAb = factsOf(st, side, ev.actor.i).ability;
+    if ((pAb === 'protean' || pAb === 'libero') && !a.pDone && !a.typeOv && !a.fainted) { a.typeOv = [engMove(slug).type]; a.pDone = true; }
     // Protect family: works at 1, 1/3, 1/9… if used turn after turn
     if (SimMoves.isProtect(slug) || slug === 'wide-guard' || slug === 'quick-guard') {
       if (ev.missed) a.protStreak = 0;
@@ -284,7 +305,7 @@
   const restrictionsOf = (st, side, i) => SimMoves.restrictions(side === 'mine' ? st.mine[i] : st.foe[i], factsOf(st, side, i));
   function autoField(st, side, i) {
     const ab = abilityOfActive(st, side, i);
-    const item = side === 'mine' ? S.myTeam[i].item : (st.foe[i].know.itemKnown ? st.foe[i].know.item : null);
+    const item = itemOf(side, i, side === 'mine' ? st.mine[i] : st.foe[i]);
     // ability weather / terrain lasts 5 turns (8 with the matching rock / Terrain Extender); the primal weathers last until replaced
     if (WEATHER_SETTERS[ab]) {
       const w = WEATHER_SETTERS[ab], primal = w === 'harsh-sun' || w === 'heavy-rain' || w === 'strong-winds';
@@ -375,13 +396,17 @@
 
     if (actor.status === 'frz' && SimMoves.thawsUser(slug)) actor.status = '';
     // the user's own stat changes
+    const finishing = !ev.charge && actor.charging && actor.charging.move === slug;   // the attack turn of a two-turn move
+    const CHARGE_BOOST = new Set(['skull-bash', 'meteor-beam', 'electro-shot']);
     const aNow = aFacts(), chosenSelf = new Set(ev.selfFx || []), anyKo = ev.targets.some(t => t.fainted);
     for (const it of SimMoves.selfPlan(slug, aNow, null).items) {
+      if (finishing && CHARGE_BOOST.has(slug) && it.setStat === undefined) continue;
       if (it.onKo ? !anyKo : !(it.auto || chosenSelf.has(it.id))) continue;
       if (it.setStat) { actor.boosts[it.changes[0][0]] = aNow.ability === 'contrary' ? -it.changes[0][1] : it.changes[0][1]; continue; }
       bump(actor, SimMoves.statChanges(it.changes, aNow, null, null, 'self', false).applied);
     }
     let lifeOrbDone = false;
+    if (ev.charge) { applySpecial(st, ev); return; }   // the charge turn only does the user's own part (Skull Bash's Defense boost…)
     for (const tr of ev.targets) {
       if (tr.s === me && tr.i === ev.actor.i) continue;
       const p = part(tr.s, tr.i); if (!p) continue;
@@ -400,6 +425,7 @@
       }
       // stopped by Protect / Spiky Shield / Wide Guard…: no damage or effects, but a contact move can be punished
       if (tr.blocked) {
+        if (tr.blocked === 'substitute-broke') p.vol = (p.vol || []).filter(v => v !== 'sub');
         if (SimMoves.isProtect(tr.blocked)) {
           for (const pn of SimMoves.protectPunish(tr.blocked, aFacts(), env.move, env)) {
             if (pn.blocked) continue;
@@ -452,6 +478,7 @@
     const cost = userGaveHp ? null : SimMoves.selfCost(slug, aFacts());
     if (cost) lose(me, ev.actor.i, fracAmount(me, ev.actor.i, cost.frac, cost.round));
     if (f.faints) { if (me === 'mine') actor.hp = 0; else actor.hpPct = 0; actor.fainted = true; actor.active = false; }
+    applyItemAbility(st, ev);
     applySpecial(st, ev);
   }
   /** Moves with bespoke effects: stage manipulation, type changes, Curse, Perish Song, Aqua Ring / Ingrain, Wish, Future Sight, Substitute. */
@@ -511,10 +538,94 @@
   const SAND_SAFE = new Set(['rock', 'ground', 'steel']), HAIL_SAFE = new Set(['ice']);
   const SAND_SAFE_AB = new Set(['sand-veil', 'sand-rush', 'sand-force', 'overcoat', 'magic-guard']);
   const HAIL_SAFE_AB = new Set(['ice-body', 'snow-cloak', 'slush-rush', 'overcoat', 'magic-guard']);
+  // ---------- held items and ability changes during the battle ----------
+  // p.itemOv: undefined = unchanged, null = no item any more (Knocked Off, eaten, flung…), or the item it holds now (Trick, Thief…).
+  // p.abilOv: undefined = unchanged, '' = suppressed (Gastro Acid), or the ability it has now (Worry Seed, Skill Swap…); reverts when it switches out.
+  const itemOf = (side, i, p) => { if (p.itemOv !== undefined) return p.itemOv || null; return side === 'mine' ? (S.myTeam[i].item || null) : (p.know.itemKnown ? p.know.item : null); };
+  const itemKnown = (side, i, p) => p.itemOv !== undefined || side === 'mine' || !!p.know.itemKnown;
+  const MEGA_STONE = /ite(-[xyz])?$/, isStone = it => !!it && MEGA_STONE.test(it) && it !== 'eviolite' && it !== 'leftovers';
+  const isBerry = it => !!it && /-berry$/.test(it);
+  const UNSWAPPABLE = new Set(['multitype', 'stance-change', 'schooling', 'comatose', 'shields-down', 'disguise', 'rks-system', 'battle-bond', 'power-construct', 'zen-mode', 'gulp-missile', 'ice-face', 'as-one-glastrier', 'as-one-spectrier', 'zero-to-hero', 'commander', 'terashell', 'tera-shift', 'teraform-zero']);
+  const STATUS_BERRY = { 'cheri-berry': ['par'], 'chesto-berry': ['slp'], 'pecha-berry': ['psn', 'tox'], 'rawst-berry': ['brn'], 'aspear-berry': ['frz'] };
+
+  /** Moves that take, swap, burn or use up held items, and moves that change abilities. Only acts on facts we're sure of. */
+  function applyItemAbility(st, ev) {
+    const slug = ev.move, me = ev.actor.s, ai = ev.actor.i, notes = [];
+    const part = (s, i) => (s === 'mine' ? st.mine[i] : st.foe[i]), actor = part(me, ai), nm = (s, i) => monName(st, s, i);
+    const itemName = (s, i) => { const it = itemOf(s, i, part(s, i)); return it ? formatName(it) : 'item'; };
+    const hit = ev.missed ? [] : ev.targets.filter(t => !(t.s === me && t.i === ai) && !t.immune && !t.blocked);
+    const removable = t => { const p = part(t.s, t.i); return !t.fainted && !p.fainted && sureAbility(st, t.s, t.i) !== 'sticky-hold' && !isStone(itemOf(t.s, t.i, p)); };
+    const change = (t, ab, label) => {
+      const cur = sureAbility(st, t.s, t.i);
+      if (cur && UNSWAPPABLE.has(cur)) { notes.push(`${nm(t.s, t.i)}’s ${formatName(cur)} can’t be changed`); return; }
+      part(t.s, t.i).abilOv = ab; notes.push(`${nm(t.s, t.i)} ${label}`);
+    };
+    if (slug === 'knock-off') hit.forEach(t => { if (!removable(t)) return; const p = part(t.s, t.i), had = itemOf(t.s, t.i, p); if (had || !itemKnown(t.s, t.i, p)) { notes.push(`${nm(t.s, t.i)} lost its ${itemName(t.s, t.i)}`); p.itemOv = null; } });
+    else if (slug === 'thief' || slug === 'covet') hit.forEach(t => {
+      const p = part(t.s, t.i), its = itemOf(t.s, t.i, p);
+      if (!removable(t) || !its || !itemKnown(me, ai, actor) || itemOf(me, ai, actor)) return;
+      actor.itemOv = its; p.itemOv = null; notes.push(`${nm(me, ai)} stole ${formatName(its)}`);
+    });
+    else if (slug === 'trick' || slug === 'switcheroo') hit.forEach(t => {
+      const p = part(t.s, t.i); if (!removable(t) || isStone(itemOf(me, ai, actor))) return;
+      if (!itemKnown(me, ai, actor) || !itemKnown(t.s, t.i, p)) { notes.push('items swapped — lock the opponent’s item to track it'); return; }
+      const a = itemOf(me, ai, actor), b = itemOf(t.s, t.i, p); actor.itemOv = b; p.itemOv = a; notes.push(`items swapped (${nm(me, ai)} now holds ${b ? formatName(b) : 'nothing'}, ${nm(t.s, t.i)} ${a ? formatName(a) : 'nothing'})`);
+    });
+    else if (slug === 'bug-bite' || slug === 'pluck' || slug === 'incinerate') hit.forEach(t => {
+      const p = part(t.s, t.i), it = itemOf(t.s, t.i, p);
+      if (removable(t) && it && (isBerry(it) || (slug === 'incinerate' && /-gem$/.test(it)))) { p.itemOv = null; notes.push(`${nm(t.s, t.i)}’s ${formatName(it)} was ${slug === 'incinerate' ? 'burnt up' : 'eaten'}`); }
+    });
+    else if (slug === 'fling' && !ev.missed) { const it = itemOf(me, ai, actor); if (it) { actor.itemOv = null; notes.push(`${formatName(it)} was flung`); } }
+    else if (slug === 'worry-seed') hit.forEach(t => change(t, 'insomnia', 'now has Insomnia'));
+    else if (slug === 'simple-beam') hit.forEach(t => change(t, 'simple', 'now has Simple'));
+    else if (slug === 'gastro-acid') hit.forEach(t => change(t, '', 'has its ability suppressed'));
+    else if (slug === 'entrainment') hit.forEach(t => { const mine = sureAbility(st, me, ai); if (mine && !UNSWAPPABLE.has(mine)) change(t, mine, `now has ${formatName(mine)}`); });
+    else if (slug === 'role-play') hit.forEach(t => { const theirs = sureAbility(st, t.s, t.i); if (theirs && !UNSWAPPABLE.has(theirs)) { actor.abilOv = theirs; notes.push(`${nm(me, ai)} copied ${formatName(theirs)}`); } });
+    else if (slug === 'skill-swap') hit.forEach(t => {
+      const a = sureAbility(st, me, ai), b = sureAbility(st, t.s, t.i);
+      if (!a || !b) { notes.push('abilities swapped — lock the opponent’s ability to track it'); return; }
+      if (UNSWAPPABLE.has(a) || UNSWAPPABLE.has(b)) { notes.push('it failed (an ability that can’t be swapped)'); return; }
+      actor.abilOv = b; part(t.s, t.i).abilOv = a; notes.push(`abilities swapped (${nm(me, ai)} has ${formatName(b)}, ${nm(t.s, t.i)} has ${formatName(a)})`);
+    });
+    // Mummy / Lingering Aroma: touching the holder gives the attacker that ability
+    if (!ev.missed && engMove(slug).category !== 'status') hit.forEach(t => {
+      const T = factsOf(st, t.s, t.i), A = factsOf(st, me, ai), oh = SimMoves.onHit(T.ability, { slug, contact: SimMoves.hasContact({ slug, contact: engMove(slug).flags.has('contact') }, A) });
+      if (oh && oh.attackerAbility && A.ability !== oh.attackerAbility && !UNSWAPPABLE.has(A.ability || '') && A.ability !== 'long-reach') { actor.abilOv = oh.attackerAbility; notes.push(`${nm(me, ai)} caught ${formatName(oh.attackerAbility)}`); }
+    });
+    // Power Herb: skipping the charge turn uses it up
+    if (!ev.charge && SimMoves.CHARGE[slug] !== undefined && !(actor.charging && actor.charging.move === slug) && SimMoves.chargeSkip(slug, st.field.weather, itemOf(me, ai, actor)) === 'Power Herb') { actor.itemOv = null; notes.push('Power Herb used up'); }
+    // Air Balloon pops when its holder is hit by a damaging move
+    if (!ev.missed && engMove(slug).category !== 'status') hit.forEach(t => { const p = part(t.s, t.i); if (itemOf(t.s, t.i, p) === 'air-balloon') { p.itemOv = null; notes.push(`${nm(t.s, t.i)}'s Air Balloon popped`); } });
+    if (notes.length) st.fxNotes.set(ev, (st.fxNotes.get(ev) || []).concat(notes));
+  }
+
+  /** Berries / herbs that go off once their condition is met (only for items we're sure of). Run after every event. */
+  function triggerItems(st, ev) {
+    const notes = [];
+    for (const side of ['mine', 'foe']) {
+      const list = side === 'mine' ? st.mine : st.foe;
+      list.forEach((p, i) => {
+        if (!p.active || p.fainted || (side === 'foe' && !S.foe[i].name)) return;
+        const it = itemOf(side, i, p); if (!it) return;
+        const max = side === 'mine' ? maxHpOf(i, st) : 100, cur = side === 'mine' ? p.hp : p.hpPct, ab = sureAbility(st, side, i);
+        const heal = amt => { if (side === 'mine') p.hp = Math.min(max, p.hp + Math.floor(amt)); else p.hpPct = Math.min(100, Math.round((p.hpPct + amt) * 10) / 10); };
+        const eat = (txt) => { p.itemOv = null; notes.push(`${monName(st, side, i)} ate its ${formatName(it)}${txt ? ' — ' + txt : ''}`); };
+        const low = cur <= max * 0.5;
+        if (it === 'sitrus-berry' && low) { heal(max / 4); eat('restored 25% HP'); }
+        else if (it === 'oran-berry' && low && side === 'mine') { heal(10); eat('restored 10 HP'); }
+        else if (it === 'lum-berry' && (p.status || (p.vol || []).includes('conf'))) { p.status = ''; p.vol = (p.vol || []).filter(v => v !== 'conf'); eat('cured its status'); }
+        else if (STATUS_BERRY[it] && STATUS_BERRY[it].includes(p.status)) { p.status = ''; eat('cured its status'); }
+        else if (it === 'persim-berry' && (p.vol || []).includes('conf')) { p.vol = p.vol.filter(v => v !== 'conf'); eat('cured its confusion'); }
+        else if (it === 'white-herb' && Object.values(p.boosts).some(v => v < 0)) { for (const k of Object.keys(p.boosts)) if (p.boosts[k] < 0) p.boosts[k] = 0; p.itemOv = null; notes.push(`${monName(st, side, i)}’s White Herb restored its lowered stats`); }
+        else if (it === 'mental-herb' && ['taunt', 'encore', 'torment', 'disable', 'heal-block'].some(v => (p.vol || []).includes(v))) { p.vol = p.vol.filter(v => !['taunt', 'encore', 'torment', 'disable', 'heal-block'].includes(v)); p.itemOv = null; notes.push(`${monName(st, side, i)}’s Mental Herb shook off the move restriction`); }
+      });
+    }
+    if (notes.length) st.fxNotes.set(ev, (st.fxNotes.get(ev) || []).concat(notes));
+  }
   function pokeFacts(st, side, i) {
     const p = side === 'mine' ? st.mine[i] : st.foe[i];
-    if (side === 'mine') return { p, types: p.typeOv || mineMonOf(i, p).types || [], ability: abilityOfActive(st, 'mine', i), item: S.myTeam[i].item || null };
-    return { p, types: p.typeOv || foeMonOf(i, p).types || [], ability: foeAssumedAbility(i, p), item: p.know.itemKnown ? p.know.item : null };
+    if (side === 'mine') return { p, types: p.typeOv || mineMonOf(i, p).types || [], ability: abilityOfActive(st, 'mine', i), item: itemOf(side, i, p) };
+    return { p, types: p.typeOv || foeMonOf(i, p).types || [], ability: foeAssumedAbility(i, p), item: itemOf(side, i, p) };
   }
   function applyResiduals(st) {
     const notes = [], gen = gameGen(), leech = [];
@@ -615,7 +726,7 @@
     if (notes.length) st.hazNotes.set(ev, notes);
   }
   function initialState() {
-    const st = { turn: 1, moved: new Set(), resNotes: new Map(), field: { weather: '', terrain: '', trickRoom: false, gravity: false, magicRoom: false, wonderRoom: false }, side: { mine: { conds: emptyConds() }, foe: { conds: emptyConds() } }, mine: [], foe: [], timers: {}, guard: { mine: {}, foe: {} }, talk: new Set(), wish: [], future: [], hazNotes: new Map() };
+    const st = { turn: 1, moved: new Set(), resNotes: new Map(), fxNotes: new Map(), field: { weather: '', terrain: '', trickRoom: false, gravity: false, magicRoom: false, wonderRoom: false }, side: { mine: { conds: emptyConds() }, foe: { conds: emptyConds() } }, mine: [], foe: [], timers: {}, guard: { mine: {}, foe: {} }, talk: new Set(), wish: [], future: [], hazNotes: new Map() };
     S.myTeam.forEach((_, i) => st.mine.push(newMine(i)));
     S.foe.forEach((f, i) => { const fs = newFoe(); fs.active = S.leadsFoe.includes(i); st.foe.push(fs); });
     S.leadsMine.forEach(i => autoField(st, 'mine', i));
@@ -630,7 +741,7 @@
     switch (ev.t) {
       case 'turn': {
         if (S.autoResidual !== false) { const notes = applyResiduals(st).concat(applyDelayed(st)); if (notes.length) st.resNotes.set(ev, notes); }
-        endOfTurnUpkeep(st); st.talk.clear();
+        endOfTurnUpkeep(st); st.talk.clear(); st.pivot = null;
         st.turn++; st.moved.clear(); tickTimers(st); break;
       }
       case 'move': {
@@ -657,6 +768,11 @@
           if ((act.vol || []).includes('conf')) act.confN = (act.confN || 0) + 1;
         }
         if (!ev.missed) applyMoveEffects(st, ev);
+        // Destiny Bond: knocking out its holder with a damaging move takes the attacker down too
+        if (!ev.missed && !ev.charge && engMove(ev.move).category !== 'status') {
+          const atk = part(ev.actor.s, ev.actor.i);
+          if (atk && !atk.fainted && ev.targets.some(tr => { const q = part(tr.s, tr.i); return q && tr.fainted && !tr.immune && !tr.blocked && (q.vol || []).includes('dbond') && !(tr.s === ev.actor.s && tr.i === ev.actor.i); })) { if (ev.actor.s === 'mine') atk.hp = 0; else atk.hpPct = 0; atk.fainted = true; atk.active = false; }
+        }
         recordMoveUse(st, ev);
         st.moved.add(`${ev.actor.s}:${ev.actor.i}`);
         break;
@@ -665,6 +781,7 @@
         // it couldn't act (asleep, frozen, fully paralyzed, flinched, hurt itself in confusion), or a condition ended without it moving
         const p = part(ev.side, ev.i); if (!p) break;
         const key = `${ev.side}:${ev.i}`;
+        if (ev.why !== 'recharge') p.charging = null; else p.recharge = 0;
         if (ev.why === 'slp' || ev.why === 'frz') p.sTurns = (p.sTurns || 0) + 1;
         if (ev.why === 'conf') {
           p.confN = (p.confN || 0) + 1;
@@ -694,8 +811,29 @@
       case 'know': { const k = st.foe[ev.i].know; if (ev.what === 'item') { k.item = ev.value; k.itemKnown = ev.value !== undefined && ev.locked !== false; } else { k.ability = ev.value; k.abilityKnown = ev.locked !== false; } break; }
       case 'switch': {
         const side = ev.side, out = part(side, ev.out), inn = part(side, ev.in);
-        if (out) { out.active = false; out.boosts = emptyBoosts(); out.toxN = 0; Object.assign(out, volReset()); }
-        if (inn) { inn.active = true; inn.fainted = false; applyHazards(st, ev, side, ev.in); }
+        const pv = st.pivot && st.pivot.side === side && st.pivot.i === ev.out ? st.pivot : null; st.pivot = null;
+        let carry = null;
+        if (out) {
+          // abilities that act on the way out (only when we're sure of them) and what Baton Pass / Shed Tail hand over
+          const outAb = out.fainted ? null : sureAbility(st, side, ev.out);
+          const swNotes = [];
+          if (outAb === 'natural-cure') { if (out.status) swNotes.push(`${monName(st, side, ev.out)}'s Natural Cure cured its status`); out.status = ''; out.restSleep = false; }
+          if (outAb === 'regenerator') { swNotes.push(`${monName(st, side, ev.out)}'s Regenerator restored 1/3 HP`); if (side === 'mine') out.hp = Math.min(maxHpOf(ev.out, st), out.hp + Math.floor(maxHpOf(ev.out, st) / 3)); else out.hpPct = Math.min(100, Math.round((out.hpPct + 100 / 3) * 10) / 10); }
+          if (pv && pv.slug === 'baton-pass') carry = { boosts: Object.assign({}, out.boosts), vol: (out.vol || []).filter(v => SimMoves.BATON_VOL.has(v)), volT: Object.assign({}, out.volT), seedBy: out.seedBy };
+          else if (pv && pv.slug === 'shed-tail') carry = { boosts: null, vol: ['sub'], volT: {} };
+          out.active = false; out.boosts = emptyBoosts(); out.toxN = 0; Object.assign(out, volReset());
+          if (swNotes.length) st.fxNotes.set(ev, swNotes);
+        }
+        if (inn) {
+          inn.active = true; inn.fainted = false;
+          if (carry) {
+            if (carry.boosts) inn.boosts = carry.boosts;
+            carry.vol.forEach(v => addVol(inn, v));
+            Object.keys(carry.volT).forEach(k => { if (inn.vol.includes(k)) inn.volT[k] = carry.volT[k]; });
+            if (carry.seedBy) inn.seedBy = carry.seedBy;
+          }
+          applyHazards(st, ev, side, ev.in);
+        }
         if (inn && inn.fainted) break;
         autoField(st, side, ev.in);
         autoIntimidate(st, side, ev.in);
@@ -703,7 +841,7 @@
       }
       default: break;
     }
-    syncStatus(st);
+    syncStatus(st); triggerItems(st, ev);
   }
   /** A status that just changed starts counting its turns from zero; Rest's two-turn sleep ends with the sleep. */
   function syncStatus(st) {
@@ -739,7 +877,7 @@
         if (tr.immune && ev.actor.s === 'mine' && tr.s === 'foe') {
           const fs = st.foe[tr.i];
           const attacker = mineEngine(ev.actor.i, ev.snap.actor, ev.snap.conds.mine, ev.snap.field);
-          const defender = foeEngine(foeSpec(tr.i, Object.assign({}, fs, { mega: t0.mega, status: t0.status, boosts: t0.boosts, hpPct: t0.hpPct }), ev.snap.conds.foe, null, 'prior', 'defense', ev.snap.field));
+          const defender = foeEngine(foeSpec(tr.i, Object.assign({}, fs, { mega: t0.mega, status: t0.status, boosts: t0.boosts, hpPct: t0.hpPct, itemOv: t0.itemOv, abilOv: t0.abilOv, typeOv: t0.typeOv }), ev.snap.conds.foe, null, 'prior', 'defense', ev.snap.field));
           const field = engineFieldFromSnap(ev.snap, 'mine');
           const byTypeAlone = CalcEngine.calc(attacker, Object.assign({}, defender, { ability: null }), mv, field);
           if (!byTypeAlone.immune) add(tr.i, { kind: 'immune', form: effMega('foe', tr.i, Object.assign({}, fs, { mega: t0.mega })) || S.foe[tr.i].name, attacker, defender, move: mv, field });
@@ -749,23 +887,44 @@
         if (ev.actor.s === 'foe' && tr.s === 'mine') {
           const fs = st.foe[ev.actor.i];
           if (!foeMonOf(ev.actor.i, { mega: ev.snap.actor.mega })) return;
-          const attacker = foeEngine(foeSpec(ev.actor.i, Object.assign({}, fs, { mega: ev.snap.actor.mega, status: ev.snap.actor.status, boosts: ev.snap.actor.boosts, hpPct: ev.snap.actor.hpPct }), ev.snap.conds.foe, null, 'prior', 'attack', ev.snap.field));
+          const attacker = foeEngine(foeSpec(ev.actor.i, Object.assign({}, fs, { mega: ev.snap.actor.mega, status: ev.snap.actor.status, boosts: ev.snap.actor.boosts, hpPct: ev.snap.actor.hpPct, itemOv: ev.snap.actor.itemOv, abilOv: ev.snap.actor.abilOv, typeOv: ev.snap.actor.typeOv }), ev.snap.conds.foe, null, 'prior', 'attack', ev.snap.field));
           const defender = mineEngine(tr.i, t0, ev.snap.conds.mine, ev.snap.field);
           add(ev.actor.i, { kind: 'offense', form: effMega('foe', ev.actor.i, Object.assign({}, fs, { mega: ev.snap.actor.mega })) || S.foe[ev.actor.i].name, attacker, defender, move: mv, field: Object.assign(engineFieldFromSnap(ev.snap, 'foe'), {}), dmg: tr.lost, ko: !!tr.fainted, remaining: t0.hp });
         } else if (ev.actor.s === 'mine' && tr.s === 'foe') {
           const fs = st.foe[tr.i];
           const attacker = mineEngine(ev.actor.i, ev.snap.actor, ev.snap.conds.mine, ev.snap.field);
-          const defender = foeEngine(foeSpec(tr.i, Object.assign({}, fs, { mega: t0.mega, status: t0.status, boosts: t0.boosts, hpPct: t0.hpPct }), ev.snap.conds.foe, null, 'prior', 'defense', ev.snap.field));
+          const defender = foeEngine(foeSpec(tr.i, Object.assign({}, fs, { mega: t0.mega, status: t0.status, boosts: t0.boosts, hpPct: t0.hpPct, itemOv: t0.itemOv, abilOv: t0.abilOv, typeOv: t0.typeOv }), ev.snap.conds.foe, null, 'prior', 'defense', ev.snap.field));
           add(tr.i, { kind: 'bulk', form: effMega('foe', tr.i, Object.assign({}, fs, { mega: t0.mega })) || S.foe[tr.i].name, attacker, defender, move: mv, field: engineFieldFromSnap(ev.snap, 'mine'), dropPct: tr.lost, beforePct: t0.hpPct, ko: !!tr.fainted });
         }
       });
     });
     // turn-order observations
+    // Effective priority of a logged move, counting ability boosts (Prankster, Gale Wings, Triage). null = can't tell, so the pair says nothing about speed.
+    const SLOW_MAKERS = new Set(['lagging-tail', 'full-incense', 'quick-claw', 'custap-berry']);
+    const evPri = ev => {
+      const em = engMove(ev.move), base = (moveDetails.get(ev.move) || {}).priority || 0, i = ev.actor.i;
+      const m = { type: em.type, status: em.category === 'status', heal: em.flags.has('heal') || ((sim.extras.get(ev.move) || {}).drain || 0) > 0 };
+      if (ev.actor.s === 'mine') {
+        const spec = mineSpec(i, ev.snap.actor, null), mx = maxHpOf(i, st);
+        if (SLOW_MAKERS.has(spec.item) || spec.ability === 'stall' || spec.ability === 'mycelium-might') return null;
+        m.full = ev.snap.actor.hp >= mx;
+        return base + SimMoves.prioAdj(spec.ability, m);
+      }
+      const fs = st.foe[i], mon = foeMonOf(i, { mega: ev.snap.actor.mega }); if (!mon) return null;
+      const known = fs.know.abilityKnown ? [fs.know.ability] : (effMega('foe', i, { mega: ev.snap.actor.mega }) && mon.abilities[0] ? [mon.abilities[0].name] : mon.abilities.map(x => x.name));
+      m.full = (ev.snap.actor.hpPct || 100) >= 100;
+      const adjs = new Set(known.map(ab => SimMoves.prioAdj(ab, m)));
+      if (adjs.size > 1 || known.includes('stall') || known.includes('mycelium-might')) return null;
+      if (fs.know.itemKnown && SLOW_MAKERS.has(fs.know.item)) return null;
+      return base + [...adjs][0];
+    };
+    const tainted = new Set(moves.filter(e => SimMoves.ORDER_TAINT.has(e.move)).map(e => e.turn));
     for (let k = 0; k + 1 < moves.length; k++) {
       const a = moves[k], b = moves[k + 1];
       if (a.turn !== b.turn || a.actor.s === b.actor.s || !a.snap || !b.snap) continue;
-      const pa = (moveDetails.get(a.move) || {}).priority || 0, pb = (moveDetails.get(b.move) || {}).priority || 0;
-      if (pa !== pb) continue;
+      if (tainted.has(a.turn)) continue;
+      const pa = evPri(a), pb = evPri(b);
+      if (pa == null || pb == null || pa !== pb) continue;
       const foeEv = a.actor.s === 'foe' ? a : b, mineEv = a.actor.s === 'mine' ? a : b;
       const mySpeed = mineEngine(mineEv.actor.i, mineEv.snap.actor, mineEv.snap.conds.mine, mineEv.snap.field).speedFinal;
       add(foeEv.actor.i, { kind: 'order', form: effMega('foe', foeEv.actor.i, Object.assign({}, st.foe[foeEv.actor.i], { mega: foeEv.snap.actor.mega })) || S.foe[foeEv.actor.i].name, mySpeed, foeFirst: a.actor.s === 'foe', trickRoom: !!a.snap.field.trickRoom,
@@ -982,6 +1141,9 @@
     if (p.lock) out.push(`<span class="sm-stage down" title="Locked in for 2–3 turns, then it becomes confused">Locked: ${esc(formatName(p.lock.move))} · turn ${p.lock.n} of 2–3</span>`);
     else if (p.choice && F && SimMoves.isChoice(F) && !(p.vol || []).includes('encore')) out.push(`<span class="sm-stage down" title="Choice item: stuck with this move until it switches out">Locked: ${esc(formatName(p.choice))}</span>`);
     if (p.protStreak > 0 && !p.prot) out.push(`<span class="sm-stage" title="Protect-style moves get less likely to work when used turn after turn">Protect next: ${Math.round(SimMoves.protectChance(p.protStreak) * 100)}%</span>`);
+    if (p.charging) out.push(`<span class="sm-stage up" title="${p.charging.semi ? 'Semi-invulnerable: most moves miss it this turn' : 'Charging up — it attacks next turn'}">${p.charging.semi ? 'Out of reach' : 'Charging'}: ${esc(formatName(p.charging.move))}</span>`);
+    if (p.recharge) out.push(`<span class="sm-stage down" title="It can’t move next turn">Must recharge</span>`);
+    if (p.redirect) out.push(`<span class="sm-stage up" title="Single-target moves aimed at its side go to it this turn">${esc(formatName(p.redirect))}</span>`);
     return out.join('');
   }
 
@@ -1219,15 +1381,16 @@
         });
         if ((ev.selfFx || []).length) eff.push(`user ${SimMoves.changesLabel(mf.stats)}`);
       }
+      (st.fxNotes.get(ev) || []).forEach(n => eff.push(n));
       if (ev.rampageEnd) eff.push('rampage ended — user is confused');
       if (ev.self && ev.self.lost != null) eff.push(`user ${ev.self.lost < 0 ? 'healed' : 'lost'} ${Math.abs(ev.self.lost)}${ev.actor.s === 'mine' ? ' HP' : '%'}`);
-      return `<b>${esc(who(ev.actor.s, ev.actor.i))}</b> used ${esc(formatName(ev.move))}${ev.crit ? ' (crit)' : ''}${ev.missed ? ' — missed' : ''}${tr ? ' → ' + esc(tr) : ''}${note ? ` <span class="sm-dim">· ${esc(note)}</span>` : ''}${eff.length ? ` <span class="sm-fxlog">· ${esc(eff.join('; '))}</span>` : ''}`;
+      return `<b>${esc(who(ev.actor.s, ev.actor.i))}</b> used ${esc(formatName(ev.move))}${ev.crit ? ' (crit)' : ''}${ev.missed ? ' — missed' : ''}${ev.charge ? ' — charging up' : ''}${tr ? ' → ' + esc(tr) : ''}${note ? ` <span class="sm-dim">· ${esc(note)}</span>` : ''}${eff.length ? ` <span class="sm-fxlog">· ${esc(eff.join('; '))}</span>` : ''}`;
     }
     if (ev.t === 'cant') {
-      const why = { slp: 'is fast asleep', frz: 'is frozen solid', par: 'is fully paralyzed', flinch: 'flinched', conf: 'hurt itself in its confusion', snap: 'snapped out of its confusion' }[ev.why] || ev.why;
-      return `<b>${esc(who(ev.side, ev.i))}</b> ${why}${ev.lost != null ? ` <span class="sm-dim">· lost ${Math.abs(ev.lost)}${ev.side === 'mine' ? ' HP' : '%'}</span>` : ''}`;
+      const why = { slp: 'is fast asleep', frz: 'is frozen solid', par: 'is fully paralyzed', flinch: 'flinched', conf: 'hurt itself in its confusion', snap: 'snapped out of its confusion', recharge: 'has to recharge' }[ev.why] || ev.why;
+      return `<b>${esc(who(ev.side, ev.i))}</b> ${why}${ev.lost != null ? ` <span class="sm-dim">· lost ${Math.abs(ev.lost)}${ev.side === 'mine' ? ' HP' : '%'}</span>` : ''}${(st.fxNotes.get(ev) || []).length ? ` <span class="sm-fxlog">· ${esc(st.fxNotes.get(ev).join('; '))}</span>` : ''}`;
     }
-    if (ev.t === 'switch') return `${esc(who(ev.side, ev.out))} → ${esc(who(ev.side, ev.in))} switched in${(st.hazNotes.get(ev) || []).length ? ` <span class="sm-fxlog">· ${esc(st.hazNotes.get(ev).join('; '))}</span>` : ''}`;
+    if (ev.t === 'switch') return `${esc(who(ev.side, ev.out))} → ${esc(who(ev.side, ev.in))} switched in${(st.hazNotes.get(ev) || []).length ? ` <span class="sm-fxlog">· ${esc(st.hazNotes.get(ev).join('; '))}</span>` : ''}${(st.fxNotes.get(ev) || []).length ? ` <span class="sm-fxlog">· ${esc(st.fxNotes.get(ev).join('; '))}</span>` : ''}`;
     if (ev.t === 'turn') return `<i>Turn ${ev.n} begins</i>`;
     if (ev.t === 'set' && ev.what === 'mega') {
       const baseNm = ev.side === 'mine' ? (S.myTeam[ev.i] ? (S.myTeam[ev.i].nickname || monDisplayName(rosterMon(S.myTeam[ev.i].pokemonName))) : '?') : (S.foe[ev.i] && S.foe[ev.i].name ? monDisplayName(rosterMon(S.foe[ev.i].name)) : '?');
@@ -1279,8 +1442,18 @@
     const prio = (moveDetails.get(c.move) || {}).priority || 0;
     if (st.field.terrain === 'psychic' && prio > 0 && a.s !== c.side && factsOf(st, a.s, a.i).grounded) out.opts.push('psychic-terrain');
     Object.keys((st.guard && st.guard[a.s]) || {}).forEach(g => { if (SimMoves.guardBlocks(g, { damaging: !isStatus, spread: mode === 'spread', priority: prio })) out.opts.push(g); });
+    // Prankster-boosted status moves don't affect Dark-type opponents
+    if (isStatus && A.ability === 'prankster' && a.s !== c.side && mode !== 'field' && factsOf(st, a.s, a.i).types.includes('dark')) out.opts.push('prankster');
+    // Substitute soaks up moves from the other side unless they're sound-based or the attacker has Infiltrator
+    if (p.vol && p.vol.includes('sub') && a.s !== c.side && !em.flags.has('sound') && A.ability !== 'infiltrator' && mode !== 'field') { out.opts.push('substitute', 'substitute-broke'); }
+    // a target in the middle of Fly / Dig / Dive / Phantom Force can't be hit by most moves
+    if (p.charging && p.charging.semi && a.s !== c.side && !SimMoves.hitsSemi(p.charging.move, c.move)) {
+      if (A.ability === 'no-guard' || sureAbility(st, a.s, a.i) === 'no-guard') out.notes.push(`${formatName(p.charging.move)} has it out of reach, but No Guard means the move still connects.`);
+      else out.opts.push('out-of-reach');
+    }
     return out;
   }
+  const BLOCK_LABEL = { substitute: 'Substitute (absorbed it)', 'substitute-broke': 'Substitute (it broke)', 'out-of-reach': 'being out of reach', prankster: 'Dark type (Prankster)' };
   /** What a blocked contact move costs the attacker (Spiky Shield, Baneful Bunker, King's Shield…). */
   function blockedHtml(st, c, a, t) {
     if (!SimMoves.isProtect(t.blocked)) return '';
@@ -1356,6 +1529,40 @@
     return out.length || hp ? `<div class="sm-fx sm-fx-self">${out.join('')}${hp}</div>` : '';
   }
 
+  /** Two-turn moves: is this the charge turn, the attack turn, or was the charge skipped (sun, rain, Power Herb)? null for ordinary moves. */
+  function chargeInfo(st, c) {
+    const slug = c && c.move, em = slug ? engMove(slug) : null;
+    if (!em || !(em.flags.has('charge') || SimMoves.CHARGE[slug] !== undefined)) return null;
+    const p = c.side === 'mine' ? st.mine[c.i] : st.foe[c.i];
+    const finishing = !!(p.charging && p.charging.move === slug);
+    const skip = finishing ? null : SimMoves.chargeSkip(slug, st.field.weather, factsOf(st, c.side, c.i).item);
+    return { finishing, skip, charging: c.charge != null ? !!c.charge : (!finishing && !skip) };
+  }
+  /** One-line heads-ups about the move itself: switching, charging, redirection. */
+  function moveNotes(st, c) {
+    const out = [], slug = c.move; if (!slug) return out;
+    const ci = chargeInfo(st, c);
+    if (ci) out.push(ci.finishing ? `${formatName(slug)} — attack turn (it charged last turn).` : ci.skip ? `${formatName(slug)} skips its charge thanks to ${ci.skip}.` : ci.charging ? `${formatName(slug)} — charging this turn; it attacks next turn${SimMoves.CHARGE[slug] === 'semi' ? ' and can’t be hit by most moves meanwhile' : ''}.` : '');
+    if (slug === 'false-swipe') out.push('Leaves the target with at least 1 HP — it can’t be knocked out by this.');
+    if (slug === 'poltergeist') c.targets.forEach(t => { const q = t.s === 'mine' ? st.mine[t.i] : st.foe[t.i]; if (itemKnown(t.s, t.i, q) && !itemOf(t.s, t.i, q)) out.push(`${monName(st, t.s, t.i)} has no item, so Poltergeist fails against it.`); });
+    if (slug === 'baton-pass') out.push('Passes its stat changes and some conditions on to whoever comes in — log the switch right after.');
+    else if (slug === 'shed-tail') out.push('Pays half its HP to leave a Substitute for the Pokémon that comes in — log the switch right after.');
+    else if (SimMoves.PIVOT.has(slug)) out.push('The user switches out after the move — log the switch next.');
+    if (SimMoves.FORCE_SWITCH.has(slug)) {
+      const bad = c.targets.filter(t => { const q = t.s === 'mine' ? st.mine[t.i] : st.foe[t.i]; return sureAbility(st, t.s, t.i) === 'suction-cups' || (q.vol || []).includes('ingrain'); });
+      out.push(bad.length ? 'The target is rooted (Suction Cups / Ingrain), so it isn’t forced out.' : 'The target is forced out — log the switch it was dragged into.');
+    }
+    // Follow Me / Rage Powder / Spotlight and Lightning Rod / Storm Drain pull single-target attacks
+    if (targetMode(slug) === 'single') {
+      const opp = c.side === 'mine' ? 'foe' : 'mine', em = engMove(slug);
+      activeIdx(st, opp).forEach(k => {
+        const q = opp === 'mine' ? st.mine[k] : st.foe[k], nm = monName(st, opp, k);
+        if (q.redirect) out.push(`${nm} used ${formatName(q.redirect)} — single-target moves aimed at its side go to it (Stalwart / Propeller Tail / Snipe Shot ignore that).`);
+        else { const ab = sureAbility(st, opp, k); if ((ab === 'lightning-rod' && em.type === 'electric') || (ab === 'storm-drain' && em.type === 'water')) out.push(`${nm}’s ${formatName(ab)} draws ${em.type} moves to itself.`); }
+      });
+    }
+    return out.filter(Boolean);
+  }
   function composerHtml(st) {
     const c = UI.composer; if (!c) return `<div class="sm-dim">Click a Pokémon's name to log what it did this turn, in the order moves happened.</div>`;
     const { side, i } = c;
@@ -1372,6 +1579,7 @@
     const ap = side === 'mine' ? st.mine[i] : st.foe[i], cant = [];
     if (ap.status === 'slp') cant.push(['slp', 'Still asleep']); if (ap.status === 'frz') cant.push(['frz', 'Still frozen']); if (ap.status === 'par') cant.push(['par', 'Fully paralyzed']);
     cant.push(['flinch', 'Flinched']);
+    if (ap.recharge) cant.unshift(['recharge', 'Recharging']);
     if ((ap.vol || []).includes('conf')) cant.push(['conf', 'Hurt itself in confusion'], ['snap', 'Snapped out of confusion']);
     const cantHtml = `<div class="sm-cant"><span class="sm-dim">Couldn’t move:</span> ${cant.map(([w, l]) => `<button type="button" class="sm-chip" data-act="cant" data-why="${w}">${l}</button>`).join('')}</div>`;
     const userNote = c.move ? (SimMoves.userBlock(c.move, factsOf(st, side, i)) || SimMoves.fieldBlock(c.move, { weather: st.field.weather, terrain: st.field.terrain })) : null;
@@ -1379,6 +1587,7 @@
     const breaksRule = !!c.move && !allowed(c.move);
     const dl = side === 'foe' ? `<datalist id="sim-moves">${Array.from(actorMon.allMoveNames).filter(s => moveDetails.has(s)).map(s => `<option value="${esc(formatName(s))}">`).join('')}</datalist>` : '';
     const sel = c.move || '';
+    const ci = chargeInfo(st, c), noTargets = !!(ci && ci.charging);
     const em = sel ? engMove(sel) : null;
     const mode = sel ? targetMode(sel) : null;
     const isStatus = !!em && em.category === 'status';
@@ -1391,7 +1600,7 @@
     else if (mode === 'ally') pool = actives.filter(a => a.s === side && a.i !== i);
     else if (mode === 'single' || mode === 'spread') pool = actives.filter(a => !(a.s === side && a.i === i));
     // HP numbers are only asked for when the move can change HP: damaging moves, healing moves, and moves aimed at an ally
-    const showHp = !isStatus || mode === 'self' || mode === 'ally';
+    const showHp = !isStatus || mode === 'self' || mode === 'ally' || !!(sel && SimMoves.get(sel).hpEntry);
     const rows = pool.map(a => {
       const t = c.targets.find(x => x.s === a.s && x.i === a.i), isOn = !!t;
       const lab = a.s === 'mine' ? (S.myTeam[a.i].nickname || S.myTeam[a.i].displayName) : monDisplayName(foeMonOf(a.i, st.foe[a.i]));
@@ -1407,7 +1616,7 @@
         : `<label class="chk"><input type="${mode === 'single' ? 'radio' : 'checkbox'}" name="sim-target" data-cmp="target" data-s="${a.s}" data-i="${a.i}"${isOn ? ' checked' : ''}> <span class="${mine ? 'tm' : 'tf'}">${esc(lab)}</span></label>`}${koBtn}</div>
         ${isOn && (showHp || canImmune || blockOpts.opts.length) ? `<span class="sm-lost">${showHp && !(t && t.immune) && !blocked && !fainted ? `<input type="number" min="0" step="${mine ? 1 : 0.5}" data-cmp="left" data-s="${a.s}" data-i="${a.i}" placeholder="${mine ? `HP left (now ${st.mine[a.i].hp})` : `% left (now ${fmtPct(st.foe[a.i].hpPct)})`}" value="${t.left ?? ''}"><small>${mine ? 'HP after the move' : '% after the move'}</small>` : fainted ? '<small>Knocked out by this move.</small>' : ''}
           ${canImmune && !fainted && !blocked ? `<label class="chk" title="It didn't affect the target — reveals an immunity ability like Levitate or Flash Fire"><input type="checkbox" data-cmp="immune" data-s="${a.s}" data-i="${a.i}"${t.immune ? ' checked' : ''}> no effect</label>` : ''}
-          ${blockOpts.opts.filter(() => !fainted && !(t && t.immune)).map(b => `<label class="chk" title="The target protected itself, so the move did nothing"><input type="checkbox" data-cmp="blocked" data-s="${a.s}" data-i="${a.i}" data-by="${b}"${t.blocked === b ? ' checked' : ''}> blocked by ${esc(formatName(b))}</label>`).join('')}</span>
+          ${blockOpts.opts.filter(() => !fainted && !(t && t.immune)).map(b => `<label class="chk" title="The move was stopped before it reached the target, so it did nothing to it"><input type="checkbox" data-cmp="blocked" data-s="${a.s}" data-i="${a.i}" data-by="${b}"${t.blocked === b ? ' checked' : ''}> blocked by ${esc(BLOCK_LABEL[b] || formatName(b))}</label>`).join('')}</span>
           ${t.immune && absorbOpts.length ? absorbHtml(st, a, t, absorbOpts) : ''}
           ${blocked ? blockedHtml(st, c, a, t) : ''}
           ${blockOpts.notes.map(n => `<div class="sm-fx"><small class="sm-dim">${esc(n)}</small></div>`).join('')}` : ''}
@@ -1436,11 +1645,13 @@
           : `<input type="text" list="sim-moves" data-cmp="move-text" placeholder="Move name…" value="${sel ? esc(formatName(sel)) : ''}">${moveOpts.length ? `<div class="sm-chips">${moveOpts.slice(0, 8).map(s => `<button type="button" class="sm-chip${s === sel ? ' on' : ''}" data-act="pick-move" data-move="${esc(s)}">${esc(formatName(s))}</button>`).join('')}</div>` : ''}`}
       </div>
       ${cantHtml}${restrictNote}${userNote ? `<div class="sm-fx"><span class="sm-fxno">⚠ ${esc(formatName(sel))} ${esc(userNote)}</span></div>` : ''}${breaksRule ?`<div class="sm-fx"><span class="sm-fxno">⚠ ${esc(formatName(sel))} isn’t normally possible right now — log it anyway if that’s what you saw.</span></div>` : ''}
-      ${sel ? `${prompt}${rows ? `<div class="sm-targets">${rows}</div>` : ''}
+      ${sel ? `${noTargets ? '' : prompt}${rows && !noTargets ? `<div class="sm-targets">${rows}</div>` : ''}
+        ${moveNotes(st, c).map(n => `<div class="sm-fx"><small class="sm-dim">${esc(n)}</small></div>`).join('')}
         ${selfFxHtml(st, c)}
         ${hitNote ? `<div class="sm-effect"><small class="sm-dim">${esc(hitNote)}</small></div>` : ''}
         ${effNote ? `<div class="sm-effect">${effNote}</div>` : ''}
         <div class="sm-comp-opts">${isStatus ? '' : `<label class="chk"><input type="checkbox" data-cmp="crit"${c.crit ? ' checked' : ''}> Critical hit</label>`}<label class="chk"><input type="checkbox" data-cmp="missed"${c.missed ? ' checked' : ''}> ${isStatus ? 'Failed / missed' : 'Missed'}</label>
+          ${ci ? `<label class="chk" title="Two-turn move: tick on the turn it charges up (no damage yet)"><input type="checkbox" data-cmp="charge"${ci.charging ? ' checked' : ''}> Charging this turn</label>` : ''}
           ${hitOpts ? `<label>Hits <select data-cmp="hits">${hitOpts.map(n => opt(n, n, n === (c.hits || 0))).join('')}</select></label>` : ''}</div>
         <div class="sm-comp-actions"><button type="button" class="sm-go" data-act="add-action">Add to turn</button><button type="button" class="reset-btn" data-act="cancel-composer">Cancel</button></div>` : ''}</div>`;
   }
@@ -1566,6 +1777,7 @@
     const ev = { t: 'move', turn: st.turn, actor: { s: c.side, i: c.i }, move: c.move, crit: !!c.crit, missed: !!c.missed, hits: c.hits || 0, targets, snap: captureSnap(st, { s: c.side, i: c.i }, targets) };
     if (c.selfFx && c.selfFx.length) ev.selfFx = c.selfFx.slice();
     if (c.rampEnd && SimMoves.RAMPAGE.has(c.move)) ev.rampageEnd = true;
+    { const ci = chargeInfo(st, c); if (ci && ci.charging) { ev.charge = true; ev.targets = []; } }
     if (c.selfLeft !== '' && c.selfLeft != null) {
       const before = c.side === 'mine' ? st.mine[c.i].hp : st.foe[c.i].hpPct;
       ev.self = { lost: Math.round((before - Number(c.selfLeft)) * 10) / 10 };
@@ -1601,7 +1813,7 @@
   /** Picks the targets a move implies: none for field/self moves, the single opponent if there's only one, everyone hit for spread moves. */
   function setMove(slug) {
     const c = UI.composer; if (!c) return;
-    c.move = slug || null; c.targets = []; c.selfFx = []; c.selfLeft = ''; c.rampEnd = false;
+    c.move = slug || null; c.targets = []; c.selfFx = []; c.selfLeft = ''; c.rampEnd = false; c.charge = null;
     if (slug) {
       const st = replay(), mode = targetMode(slug), opp = c.side === 'mine' ? 'foe' : 'mine', ex = sim.extras.get(slug) || {};
       const opps = activeIdx(st, opp), allies = activeIdx(st, c.side).filter(k => k !== c.i), mk = (s, k) => ({ s, i: k, left: '' });
@@ -1755,6 +1967,7 @@
       render();
     } else if (k === 'selffx') { const set = new Set(c.selfFx || []); if (t.checked) set.add(t.dataset.fx); else set.delete(t.dataset.fx); c.selfFx = [...set]; render(); }
     else if (k === 'selfleft') c.selfLeft = t.value;
+    else if (k === 'charge') { c.charge = t.checked; render(); }
     else if (k === 'crit') c.crit = t.checked;
     else if (k === 'missed') c.missed = t.checked;
     else if (k === 'hits') c.hits = +t.value;

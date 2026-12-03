@@ -87,6 +87,7 @@
     // PokeAPI has no ailment for these
     'taunt': { ails: ['taunt'] }, 'encore': { ails: ['encore'] }, 'salt-cure': { ails: ['saltcure'] },
     'parting-shot': { stats: [['attack', -1], ['special-attack', -1]], statWho: 'target' }, 'curse': { stats: [] },
+    'pain-split': { hpEntry: true }, 'strength-sap': { hpEntry: true },
   };
   // Pokémon Champions changes some secondary-effect chances (Moonblast 30 → 10 %, Iron Head 30 → 20 %, Dire Claw 50 → 30 %). Sources: Playnews / Game8 guides,
   // not official patch notes. Salt Cure (1/16 a turn) and Sticky Web (−2 Speed) are changed too but those aren't simulated yet.
@@ -305,6 +306,8 @@
     'anger-point': m => (m.crit ? { self: [['attack', 6]] } : null),
     'gooey': m => (m.contact ? { attacker: [['speed', -1]] } : null),
     'tangling-hair': m => (m.contact ? { attacker: [['speed', -1]] } : null),
+    'mummy': m => (m.contact ? { attackerAbility: 'mummy' } : null),
+    'lingering-aroma': m => (m.contact ? { attackerAbility: 'lingering-aroma' } : null),
   };
   const onHit = (ability, m) => { const fn = ON_HIT[ability]; return fn ? fn(m) : null; };
   // Contact abilities that can inflict a status on the attacker: [[status, total chance]] (Effect Spore picks one of three).
@@ -348,6 +351,7 @@
     if (!missed) { if (f.drain < 0) r.push('recoil'); else if (f.drain > 0) r.push('drain'); }
     if (f.crash && missed) r.push('crash damage');
     if (slug === 'struggle' && !missed) r.push('recoil');
+    if (f.hpEntry && !missed) r.push('the HP split');
     return r;
   }
 
@@ -430,10 +434,12 @@
   /** p: battle-state part { last, vol, volD, lock:{move,n}, choice }, F: facts (item, ability). movesInfo(slug) → {status:boolean}.
       Returns { only: slug|null, onlyWhy, ban: {slug: why}, noStatus: bool, why: [labels for the card] } */
   function restrictions(p, F) {
-    const r = { only: null, onlyWhy: '', ban: {}, noStatus: false, why: [] };
+    const r = { only: null, onlyWhy: '', ban: {}, noStatus: false, cantMove: false, why: [] };
     if (!p) return r;
     const vol = p.vol || [], D = p.volD || {};
-    if (p.lock && p.lock.move) { r.only = p.lock.move; r.onlyWhy = `rampage, turn ${p.lock.n} of 2–3`; }
+    if (p.recharge) { r.cantMove = true; r.why.push('must recharge — it can’t move this turn'); }
+    if (p.charging && p.charging.move) { r.only = p.charging.move; r.onlyWhy = 'charging'; }
+    else if (p.lock && p.lock.move) { r.only = p.lock.move; r.onlyWhy = `rampage, turn ${p.lock.n} of 2–3`; }
     else if (vol.includes('encore') && D.encore) { r.only = D.encore; r.onlyWhy = 'Encore'; }
     else if (p.choice && isChoice(F)) { r.only = p.choice; r.onlyWhy = F.ability === 'gorilla-tactics' ? 'Gorilla Tactics' : titleCase(F.item); }
     if (vol.includes('disable') && D.disable) r.ban[D.disable] = 'Disable';
@@ -512,6 +518,40 @@
   }
   const CLEARS_TERRAIN = new Set(['steel-roller', 'ice-spinner']);
 
+  // ---------- two-turn and recharge moves ----------
+  // 'semi' = semi-invulnerable while charging; 'sun' / 'rain' = skips the charge in that weather
+  const CHARGE = { fly: 'semi', bounce: 'semi', dig: 'semi', dive: 'semi', 'phantom-force': 'semi', 'shadow-force': 'semi', 'sky-drop': 'semi',
+    'solar-beam': 'sun', 'solar-blade': 'sun', 'electro-shot': 'rain', 'meteor-beam': '', 'sky-attack': '', 'skull-bash': '', 'razor-wind': '', 'freeze-shock': '', 'ice-burn': '', geomancy: '' };
+  // moves that still hit a Pokémon that is up in the air / underground / underwater
+  const HITS_SEMI = { fly: ['gust', 'twister', 'thunder', 'hurricane', 'sky-uppercut', 'smack-down', 'thousand-arrows'], bounce: ['gust', 'twister', 'thunder', 'hurricane', 'sky-uppercut', 'smack-down', 'thousand-arrows'],
+    dig: ['earthquake', 'magnitude', 'fissure'], dive: ['surf', 'whirlpool'], 'sky-drop': [] };
+  /** Does the charge turn get skipped (sun for Solar Beam, rain for Electro Shot, Power Herb)? Returns the reason or null. */
+  function chargeSkip(slug, weather, item) {
+    const k = CHARGE[slug];
+    if (k === 'sun' && (weather === 'sun' || weather === 'harsh-sun')) return 'harsh sunlight';
+    if (k === 'rain' && (weather === 'rain' || weather === 'heavy-rain')) return 'rain';
+    if (item === 'power-herb') return 'Power Herb';
+    return null;
+  }
+  /** Can this move still hit a Pokémon in the middle of a charge move? */
+  const hitsSemi = (chargeSlug, slug) => CHARGE[chargeSlug] !== 'semi' ? true : (HITS_SEMI[chargeSlug] || []).includes(slug);
+
+  // ---------- switching moves ----------
+  /** Volatile conditions that Baton Pass hands to the next Pokémon. */
+  const BATON_VOL = new Set(['conf', 'seed', 'perish', 'aqua-ring', 'ingrain', 'sub', 'curse', 'embargo', 'heal-block', 'nightmare']);
+  const PIVOT = new Set(['u-turn', 'volt-switch', 'flip-turn', 'parting-shot', 'baton-pass', 'teleport', 'chilly-reception', 'shed-tail']);
+  const FORCE_SWITCH = new Set(['dragon-tail', 'circle-throw', 'whirlwind', 'roar']);
+  // ---------- turn order ----------
+  /** Priority change from an ability (Prankster, Gale Wings, Triage); m = { type, status: bool, heal: bool, full: bool (user at full HP) }. */
+  function prioAdj(ability, m) {
+    if (ability === 'prankster' && m.status) return 1;
+    if (ability === 'gale-wings' && m.type === 'flying' && m.full) return 1;
+    if (ability === 'triage' && m.heal) return 3;
+    return 0;
+  }
+  const PRIO_ABILITIES = new Set(['prankster', 'gale-wings', 'triage']);
+  const ORDER_TAINT = new Set(['after-you', 'quash', 'instruct']);   // moves that make "who moved first" meaningless that turn
+
   const NEEDS_USER_ASLEEP =new Set(['snore', 'sleep-talk']);
   const NEEDS_TARGET_ASLEEP = new Set(['dream-eater']);
   /** Why the user can't use this move right now (it only works under a condition), or null. F = user facts. */
@@ -520,7 +560,7 @@
   const targetNeeds = slug => (NEEDS_TARGET_ASLEEP.has(slug) ? 'slp' : null);
   const SLEEP_USABLE = NEEDS_USER_ASLEEP;   // moves a sleeping Pokémon can still use
 
-  window.SimMoves = { hazardPlan, fieldBlock, hitChance, CLEARS_TERRAIN, statusOdds, userBlock, targetNeeds, SLEEP_USABLE, get, hasSecondary, thawsUser, thawsTarget, statusBlock, statChanges, targetPlan, selfPlan, onHit, reactivePlan, attackerHpCosts, selfCost, selfHpReasons, hasContact,
+  window.SimMoves = { BATON_VOL, CHARGE, chargeSkip, hitsSemi, PIVOT, FORCE_SWITCH, prioAdj, PRIO_ABILITIES, ORDER_TAINT, hazardPlan, fieldBlock, hitChance, CLEARS_TERRAIN, statusOdds, userBlock, targetNeeds, SLEEP_USABLE, get, hasSecondary, thawsUser, thawsTarget, statusBlock, statChanges, targetPlan, selfPlan, onHit, reactivePlan, attackerHpCosts, selfCost, selfHpReasons, hasContact,
     absorbers, absorbEffect, ABSORB, isProtect, isSideGuard, protectCheck, protectPunish, protectChance, guardBlocks, PROTECT, SIDE_GUARD, RAMPAGE, restrictions, isChoice, setRuleset, VOL_TURNS,
     changesLabel, stageLabel, STATUS_LABEL, VOL_LABEL, MAJOR, PATCH, CONTACT_CHANCE };
 })();
